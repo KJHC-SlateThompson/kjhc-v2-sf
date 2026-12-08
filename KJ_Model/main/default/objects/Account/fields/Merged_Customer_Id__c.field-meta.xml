@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Merged_Customer_Id__c</fullName>
+    <description>FieldPulse&apos;s merged_customer_id. Set on the customer that lost a FieldPulse merge; holds the FieldPulse Id of the surviving customer. Blank on every other Account.</description>
+    <externalId>true</externalId>
+    <inlineHelpText>The FieldPulse Id this customer was merged into. Set by the sync when a merge happens in FieldPulse.</inlineHelpText>
+    <label>Merged Customer Id</label>
+    <length>255</length>
+    <required>false</required>
+    <trackFeedHistory>false</trackFeedHistory>
+    <type>Text</type>
+    <unique>false</unique>
+</CustomField>

@@ -12,6 +12,7 @@
 *       Insert                      blanks filled, provided values kept
 *       Update                      Customer Since
 *       Delete                      related record guard
+*       FieldPulse Merge            Merged_Customer_Id__c: archive losers, move related records
 *       Archive                     archive() entry point
 *       Bulk                        200-record trigger batch
 */
@@ -46,6 +47,13 @@ public with sharing class KJ_Dispatch_Account_Test {
             FROM Account
             WHERE Id IN :records
         ]);
+    }
+
+    // Account linked to a FieldPulse customer
+    private static Account fieldPulseAccount(String fieldPulseId){
+        Account record = KJ_Tool_TestDataFactory.createTestAccount();
+        record.FieldPulse_Account_Id__c = fieldPulseId;
+        return record;
     }
 
 
@@ -207,6 +215,113 @@ public with sharing class KJ_Dispatch_Account_Test {
         Assert.isTrue(result.isSuccess(), 'A merge loser with related records should be deletable: ' + result.getErrors());
         Assert.areEqual(1, [SELECT COUNT() FROM Contact WHERE AccountId = :master.Id], 'The loser\'s Contact should move to the master');
         Assert.areEqual(0, [SELECT COUNT() FROM Account WHERE Id = :loser.Id], 'The loser should be deleted');
+    }
+
+
+    //*-- FieldPulse Merge ------------------------------------------------------------------------
+    // FieldPulse merged two customers into FP-KEEP, and the sync sets Merged_Customer_Id__c on both of their Accounts.
+    // Both are archived, and every related record (Contact, Customer Property, Job, Membership, Project) moves to the
+    // Account linked to FP-KEEP. The survivor is left as it was.
+    @isTest
+    static void merge_FieldPulseMergeReplicated_HappyPath(){
+        Account survivor = fieldPulseAccount('FP-KEEP');
+        Account loser    = fieldPulseAccount('FP-LOSE-1');
+        Account loser2   = fieldPulseAccount('FP-LOSE-2');
+        insert new List<Account>{ survivor, loser, loser2 };
+
+        Contact contact               = KJ_Tool_TestDataFactory.createTestContact(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, loser.Id);
+        Contact contact2              = KJ_Tool_TestDataFactory.createTestContact(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, loser2.Id);
+        insert new List<Contact>{ contact, contact2 };
+        Customer_Property__c property = KJ_Tool_TestDataFactory.createTestCustomerProperty(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, loser.Id);
+        insert property;
+        Project__c project            = KJ_Tool_TestDataFactory.createTestProject(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, loser.Id, null, null, null);
+        insert project;
+        Job__c job                    = KJ_Tool_TestDataFactory.createTestJob(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, project.Id, loser.Id, null, property.Id);
+        insert job;
+        Membership__c membership      = KJ_Tool_TestDataFactory.createTestMembership(loser.Id);
+        insert membership;
+
+        Test.startTest();
+        update new List<Account>{
+            new Account(Id = loser.Id,  Merged_Customer_Id__c = 'FP-KEEP'),
+            new Account(Id = loser2.Id, Merged_Customer_Id__c = 'FP-KEEP')
+        };
+        Test.stopTest();
+
+        for(Account merged : [SELECT Archived__c, Merged_Customer_Id__c FROM Account WHERE Id IN (:loser.Id, :loser2.Id)]){
+            Assert.isTrue(merged.Archived__c, 'An Account that lost a FieldPulse merge should be archived');
+            Assert.areEqual('FP-KEEP', merged.Merged_Customer_Id__c, 'It should keep pointing at the survivor');
+        }
+        Assert.areEqual(survivor.Id, [SELECT AccountId FROM Contact WHERE Id = :contact.Id].AccountId, 'The Contact should move to the survivor');
+        Assert.areEqual(survivor.Id, [SELECT AccountId FROM Contact WHERE Id = :contact2.Id].AccountId, 'The second loser\'s Contact should move to the survivor');
+        Assert.areEqual(survivor.Id, [SELECT Property_Owner_Account__c FROM Customer_Property__c WHERE Id = :property.Id].Property_Owner_Account__c, 'The Customer Property should move to the survivor');
+        Assert.areEqual(survivor.Id, [SELECT Parent_Account__c FROM Project__c WHERE Id = :project.Id].Parent_Account__c, 'The Project should move to the survivor');
+        Assert.areEqual(survivor.Id, [SELECT Parent_Account__c FROM Job__c WHERE Id = :job.Id].Parent_Account__c, 'The Job should move to the survivor');
+        Assert.areEqual(survivor.Id, [SELECT Member_Account__c FROM Membership__c WHERE Id = :membership.Id].Member_Account__c, 'The Membership should move to the survivor');
+
+        Account kept = [SELECT Archived__c, FieldPulse_Account_Id__c, Merged_Customer_Id__c FROM Account WHERE Id = :survivor.Id];
+        Assert.isFalse(kept.Archived__c, 'The survivor should not be archived');
+        Assert.areEqual('FP-KEEP', kept.FieldPulse_Account_Id__c, 'The survivor keeps its FieldPulse Id');
+        Assert.isNull(kept.Merged_Customer_Id__c, 'The survivor is not marked as merged');
+    }
+
+    // The survivor wasn't in Salesforce when the merge arrived. The losing Account is archived and keeps its Contact
+    // until an Account is linked to the survivor; then the Contact moves there.
+    @isTest
+    static void merge_SurvivorLinkedLater_HappyPath(){
+        Account loser = fieldPulseAccount('FP-LOSE');
+        Account unlinked = KJ_Tool_TestDataFactory.createTestAccount();
+        insert new List<Account>{ loser, unlinked };
+        Contact contact = KJ_Tool_TestDataFactory.createTestContact(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, loser.Id);
+        insert contact;
+
+        update new Account(Id = loser.Id, Merged_Customer_Id__c = 'FP-KEEP');
+        Assert.isTrue([SELECT Archived__c FROM Account WHERE Id = :loser.Id].Archived__c, 'The losing Account should be archived right away');
+        Assert.areEqual(loser.Id, [SELECT AccountId FROM Contact WHERE Id = :contact.Id].AccountId, 'With no survivor in Salesforce the Contact should stay');
+
+        Test.startTest();
+        update new Account(Id = unlinked.Id, FieldPulse_Account_Id__c = 'FP-KEEP');
+        Test.stopTest();
+
+        Assert.areEqual(unlinked.Id, [SELECT AccountId FROM Contact WHERE Id = :contact.Id].AccountId, 'The Contact should move once an Account is linked to the survivor');
+    }
+
+    // Losing Accounts whose related records can't move: the survivor isn't in Salesforce, the pointer is the Account's
+    // own FieldPulse Id, or two Accounts claim the survivor. Each is archived, its Contact stays, and the save goes
+    // through.
+    @isTest
+    static void merge_CannotMove_MixedPath(){
+        Account noSurvivor   = fieldPulseAccount('FP-A');
+        Account intoSelf     = fieldPulseAccount('FP-B');
+        Account twoSurvivors = fieldPulseAccount('FP-C');
+        List<Account> losers = new List<Account>{ noSurvivor, intoSelf, twoSurvivors };
+        List<Account> all = new List<Account>{ fieldPulseAccount('FP-DUP'), fieldPulseAccount('FP-DUP') };
+        all.addAll(losers);
+        insert all;
+
+        Map<Id, Contact> contactsByAccount = new Map<Id, Contact>();
+        for(Account loser : losers){
+            contactsByAccount.put(loser.Id, KJ_Tool_TestDataFactory.createTestContact(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, loser.Id));
+        }
+        insert contactsByAccount.values();
+
+        Test.startTest();
+        List<Database.SaveResult> results = Database.update(new List<Account>{
+            new Account(Id = noSurvivor.Id,   Merged_Customer_Id__c = 'FP-MISSING'),
+            new Account(Id = intoSelf.Id,     Merged_Customer_Id__c = 'FP-B'),
+            new Account(Id = twoSurvivors.Id, Merged_Customer_Id__c = 'FP-DUP')
+        }, false);
+        Test.stopTest();
+
+        for(Database.SaveResult result : results){
+            Assert.isTrue(result.isSuccess(), 'A merge that can\'t move records should not block the save: ' + result.getErrors());
+        }
+        for(Account loser : [SELECT Archived__c FROM Account WHERE Id IN :losers]){
+            Assert.isTrue(loser.Archived__c, 'Each losing Account should be archived');
+        }
+        for(Contact contact : [SELECT Id, AccountId FROM Contact WHERE Id IN :contactsByAccount.values()]){
+            Assert.isTrue(contactsByAccount.containsKey(contact.AccountId), 'Each Contact should stay on its own Account');
+        }
     }
 
 

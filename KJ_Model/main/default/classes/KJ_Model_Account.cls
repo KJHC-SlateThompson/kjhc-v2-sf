@@ -75,7 +75,8 @@ public with sharing class KJ_Model_Account {
         Account.Origin_Record_Id__c,
         Account.Origin_Created_Date__c,
         Account.FieldPulse_Account_Id__c,
-        Account.QBO_Account_Id__c
+        Account.QBO_Account_Id__c,
+        Account.Merged_Customer_Id__c
     };
 
     //*--    Type Defaults ------------------------------------------------------------------------
@@ -146,6 +147,7 @@ public with sharing class KJ_Model_Account {
     public Date                            originCreatedDate   { get; private set; }
     public String                          fieldPulseAccountId { get; private set; }
     public String                          qboAccountId        { get; private set; }
+    public String                          mergedCustomerId    { get; private set; }
 
 
     //*-- Static Methods --------------------------------------------------------------------------
@@ -208,6 +210,7 @@ public with sharing class KJ_Model_Account {
         newModel.originCreatedDate   = (Date)    read(source, Account.Origin_Created_Date__c)     ?? newModel.originCreatedDate;
         newModel.fieldPulseAccountId = (String)  read(source, Account.FieldPulse_Account_Id__c)    ?? newModel.fieldPulseAccountId;
         newModel.qboAccountId        = (String)  read(source, Account.QBO_Account_Id__c)           ?? newModel.qboAccountId;
+        newModel.mergedCustomerId    = (String)  read(source, Account.Merged_Customer_Id__c)       ?? newModel.mergedCustomerId;
 
         return newModel;
     }
@@ -317,6 +320,7 @@ public with sharing class KJ_Model_Account {
         this.originCreatedDate   = DEFAULT_DATE;
         this.fieldPulseAccountId = null;
         this.qboAccountId        = null;
+        this.mergedCustomerId    = null;
     }
 
     //*--    Conversion ---------------------------------------------------------------------------
@@ -372,6 +376,7 @@ public with sharing class KJ_Model_Account {
         put(newRecord, Account.Origin_Created_Date__c,      this.originCreatedDate);
         put(newRecord, Account.FieldPulse_Account_Id__c,    this.fieldPulseAccountId);
         put(newRecord, Account.QBO_Account_Id__c,           this.qboAccountId);
+        put(newRecord, Account.Merged_Customer_Id__c,       this.mergedCustomerId);
 
         return newRecord;
     }
@@ -522,6 +527,10 @@ public with sharing class KJ_Model_Account {
     }
     public KJ_Model_Account setQboAccountId(String initQboAccountId){
         this.qboAccountId = initQboAccountId ?? this.qboAccountId;
+        return this;
+    }
+    public KJ_Model_Account setMergedCustomerId(String initMergedCustomerId){
+        this.mergedCustomerId = initMergedCustomerId ?? this.mergedCustomerId;
         return this;
     }
 
