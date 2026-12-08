@@ -7,7 +7,7 @@
 *   Index:
 *       Constants                   private
 *       Member Variables            private
-*       Static Methods              public + private    (private: moveMergedRecords)
+*       Static Methods              public
 *           Triggered methods
 *           Called methods          archive
 */
@@ -15,11 +15,6 @@ public with sharing class KJ_Engine_Account {
 
     //*-- Constants -------------------------------------------------------------------------------
     private static final String RELATED_RECORDS_ERROR = 'This Account has related records. Archive it instead of deleting it.';
-
-    // FieldPulse merges (String.format: {0} = the surviving FieldPulse Id, {1} = the losing Account Id)
-    private static final String MERGE_INTO_SELF      = 'Merged_Customer_Id__c {0} is the FieldPulse Id of Account {1} itself. Its related records stay.';
-    private static final String MERGE_NO_SURVIVOR    = 'FieldPulse customer {0} has no Salesforce Account yet. The related records of Account {1} move there once it is linked.';
-    private static final String MERGE_MANY_SURVIVORS = 'FieldPulse customer {0} is linked to more than one Salesforce Account. The related records of Account {1} stay until there is one.';
 
     //*-- Member Variables ------------------------------------------------------------------------
     // Accounts found with related records in before delete. The block is applied in after delete, the
@@ -135,12 +130,8 @@ public with sharing class KJ_Engine_Account {
         if(!updates.isEmpty()){
             update updates.values();
         }
-
-        moveMergedRecords(pkg);
     }
-    public static void onAfterUpdate(KJ_Tool_Package pkg){
-        moveMergedRecords(pkg);
-    }
+    public static void onAfterUpdate(KJ_Tool_Package pkg){}
     public static void onAfterDelete(KJ_Tool_Package pkg){
         KJ_Tool_TriggerContext ctx = pkg.triggerContext;
 
@@ -181,119 +172,5 @@ public with sharing class KJ_Engine_Account {
         update toUpdate;
 
         return pkg;
-    }
-
-    // Internal methods
-    // FieldPulse merges reach Salesforce as Merged_Customer_Id__c, set on the Account that lost the merge and holding
-    // the surviving customer's FieldPulse Id. The losing Account's Contacts, Customer Properties, Jobs, Memberships
-    // and Projects move to the Account linked to that Id, as FieldPulse moves them. Runs for Accounts whose
-    // Merged_Customer_Id__c was just set, and for losing Accounts that were waiting on an Account just linked to
-    // their survivor. The losing Account itself is archived in before insert/update.
-    private static void moveMergedRecords(KJ_Tool_Package pkg){
-        KJ_Tool_TriggerContext ctx = pkg.triggerContext;
-
-        Set<Id> loserIds = new Set<Id>();
-        Set<String> linkedFieldPulseIds = new Set<String>();
-        for(Account record : (List<Account>) ctx.newList){
-            String oldMergedCustomerId = null;
-            String oldFieldPulseId     = null;
-            if(ctx.isUpdate){
-                Account oldRecord   = (Account) ctx.oldMap.get(record.Id);
-                oldMergedCustomerId = oldRecord.Merged_Customer_Id__c;
-                oldFieldPulseId     = oldRecord.FieldPulse_Account_Id__c;
-            }
-
-            if(String.isNotBlank(record.Merged_Customer_Id__c) && record.Merged_Customer_Id__c != oldMergedCustomerId){
-                loserIds.add(record.Id);
-            }
-            if(String.isNotBlank(record.FieldPulse_Account_Id__c) && record.FieldPulse_Account_Id__c != oldFieldPulseId){
-                linkedFieldPulseIds.add(record.FieldPulse_Account_Id__c);
-            }
-        }
-        if(loserIds.isEmpty() && linkedFieldPulseIds.isEmpty()){ return; }
-
-        // The losing Accounts and their related records
-        List<Account> losers = [
-            SELECT Id, FieldPulse_Account_Id__c, Merged_Customer_Id__c,
-                (SELECT Id FROM Contacts),
-                (SELECT Id FROM Customer_Properties__r),
-                (SELECT Id FROM Jobs__r),
-                (SELECT Id FROM Memberships__r),
-                (SELECT Id FROM Projects__r)
-            FROM Account
-            WHERE Id IN :loserIds OR Merged_Customer_Id__c IN :linkedFieldPulseIds
-        ];
-        if(losers.isEmpty()){ return; }
-
-        Set<String> survivorFieldPulseIds = new Set<String>();
-        for(Account loser : losers){
-            survivorFieldPulseIds.add(loser.Merged_Customer_Id__c);
-        }
-
-        // FieldPulse_Account_Id__c isn't unique, so more than one Account can claim a survivor
-        Map<String, List<Id>> survivorIdsByFieldPulseId = new Map<String, List<Id>>();
-        for(Account survivor : [
-            SELECT Id, FieldPulse_Account_Id__c
-            FROM Account
-            WHERE FieldPulse_Account_Id__c IN :survivorFieldPulseIds
-        ]){
-            if(!survivorIdsByFieldPulseId.containsKey(survivor.FieldPulse_Account_Id__c)){
-                survivorIdsByFieldPulseId.put(survivor.FieldPulse_Account_Id__c, new List<Id>());
-            }
-            survivorIdsByFieldPulseId.get(survivor.FieldPulse_Account_Id__c).add(survivor.Id);
-        }
-
-        Map<Id, SObject> updates = new Map<Id, SObject>();
-        for(Account loser : losers){
-            String survivorFieldPulseId = loser.Merged_Customer_Id__c;
-            List<Id> survivorIds = survivorIdsByFieldPulseId.get(survivorFieldPulseId);
-            List<Object> messageArgs = new List<Object>{ survivorFieldPulseId, loser.Id };
-
-            if(survivorFieldPulseId == loser.FieldPulse_Account_Id__c){
-                pkg.result.addException(KJ_Tool_Exception.low(
-                    KJ_Tool_Exception.Code.VALIDATION_ERROR, String.format(MERGE_INTO_SELF, messageArgs), loser
-                ));
-                continue;
-            }
-            if(survivorIds == null){
-                pkg.result.addException(KJ_Tool_Exception.low(
-                    KJ_Tool_Exception.Code.MISSING_DATA, String.format(MERGE_NO_SURVIVOR, messageArgs), loser
-                ));
-                continue;
-            }
-            if(survivorIds.size() > 1){
-                pkg.result.addException(KJ_Tool_Exception.low(
-                    KJ_Tool_Exception.Code.VALIDATION_ERROR, String.format(MERGE_MANY_SURVIVORS, messageArgs), loser
-                ));
-                continue;
-            }
-
-            Id survivorId = survivorIds[0];
-            for(Contact related : loser.Contacts){
-                updates.put(related.Id, new Contact(Id = related.Id, AccountId = survivorId));
-            }
-            for(Customer_Property__c related : loser.Customer_Properties__r){
-                updates.put(related.Id, new Customer_Property__c(Id = related.Id, Property_Owner_Account__c = survivorId));
-            }
-            for(Job__c related : loser.Jobs__r){
-                updates.put(related.Id, new Job__c(Id = related.Id, Parent_Account__c = survivorId));
-            }
-            for(Membership__c related : loser.Memberships__r){
-                updates.put(related.Id, new Membership__c(Id = related.Id, Member_Account__c = survivorId));
-            }
-            for(Project__c related : loser.Projects__r){
-                updates.put(related.Id, new Project__c(Id = related.Id, Parent_Account__c = survivorId));
-            }
-        }
-        if(updates.isEmpty()){ return; }
-
-        // One update for every object. Ids of one object share a prefix, so sorting keeps each object's records together.
-        List<Id> updateIds = new List<Id>(updates.keySet());
-        updateIds.sort();
-        List<SObject> ordered = new List<SObject>();
-        for(Id updateId : updateIds){
-            ordered.add(updates.get(updateId));
-        }
-        update ordered;
     }
 }
