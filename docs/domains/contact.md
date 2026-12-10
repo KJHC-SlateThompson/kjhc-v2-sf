@@ -67,7 +67,7 @@ Before insert/update, the losing Contact is archived (`Archived__c = true`). It 
 Stable. Trigger pipeline, automations, model and `archive` are built and tested.
 
 ## Gaps
-- Deployed to dev on 2026-12-10: `Archived__c`, `Merged_Customer_Id__c`, the external ID flag on `FieldPulse_Contact_Id__c`, `KJ_Model_Contact` and its test. The engine, controller and controller test pass a dev dry run (93/93 local tests) but aren't deployed. Nothing is in prod.
+- Deployed to dev on 2026-12-10: `Archived__c`, `Merged_Customer_Id__c`, the external ID flag on `FieldPulse_Contact_Id__c`, `KJ_Model_Contact`, `KJ_Engine_Contact`, `KJ_Dispatch_Contact` and both test classes (93/93 local tests). Nothing is in prod.
 - Access in dev, granted 2026-12-10 in the org (not in source):
   - `FieldPulse_Sync` has Contact Read, Create, Edit and View All, with no Delete and no Modify All, the same as its Account access. It has Read/Edit on all 28 permissionable Contact fields (`MailingAddress` covers the mailing components). `Contact_Sector__c` is required, so it needs no field access.
   - System Administrator has Read/Edit on `Archived__c` and `Merged_Customer_Id__c`.
