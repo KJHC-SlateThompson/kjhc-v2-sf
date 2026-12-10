@@ -56,12 +56,16 @@ public with sharing class KJ_Model_Contact {
         Contact.MailingCountry
     };
     public static final List<SObjectField> METADATA_DATA = new List<SObjectField>{
+        Contact.Archived__c,
         Contact.OwnerId,
         Contact.CreatedById,
         Contact.LastModifiedById,
         Contact.Record_Origin__c,
         Contact.Origin_Record_Id__c,
-        Contact.Origin_Created_Date__c
+        Contact.Origin_Created_Date__c,
+        Contact.Origin_Account_Id__c,
+        Contact.FieldPulse_Contact_Id__c,
+        Contact.Merged_Customer_Id__c
     };
 
     // Parent-object fields the model reads but that no SObjectField on Contact can express.
@@ -119,12 +123,16 @@ public with sharing class KJ_Model_Contact {
     public String                           mailingCountry              { get; private set; }
 
     // Metadata
+    public Boolean                          archived                    { get; private set; }
     public Id                               ownerId                     { get; private set; }
     public Id                               createdById                 { get; private set; }
     public Id                               lastModifiedById            { get; private set; }
     public KJ_Model_Picklist.RecordOrigin   recordOrigin                { get; private set; }
     public String                           originRecordId              { get; private set; }
     public Date                             originCreatedDate           { get; private set; }
+    public String                           originAccountId             { get; private set; }
+    public String                           fieldPulseContactId         { get; private set; }
+    public String                           mergedCustomerId            { get; private set; }
 
 
     //*-- Static Methods --------------------------------------------------------------------------
@@ -168,12 +176,16 @@ public with sharing class KJ_Model_Contact {
         newModel.mailingCountry          = (String)  read(source, Contact.MailingCountry)               ?? newModel.mailingCountry;
 
         // Metadata
-        newModel.ownerId                 = (Id)      read(source, Contact.OwnerId)                      ?? newModel.ownerId;
+        newModel.archived                = (Boolean) read(source, Contact.Archived__c)                  ?? newModel.archived;
+        newModel.ownerId                = (Id)      read(source, Contact.OwnerId)                      ?? newModel.ownerId;
         newModel.createdById             = (Id)      read(source, Contact.CreatedById)                  ?? newModel.createdById;
         newModel.lastModifiedById        = (Id)      read(source, Contact.LastModifiedById)             ?? newModel.lastModifiedById;
         newModel.recordOrigin            = KJ_Model_Picklist.mapToRecordOrigin((String) read(source, Contact.Record_Origin__c));
         newModel.originRecordId          = (String)  read(source, Contact.Origin_Record_Id__c)          ?? newModel.originRecordId;
         newModel.originCreatedDate       = (Date)    read(source, Contact.Origin_Created_Date__c)       ?? newModel.originCreatedDate;
+        newModel.originAccountId         = (String)  read(source, Contact.Origin_Account_Id__c)         ?? newModel.originAccountId;
+        newModel.fieldPulseContactId     = (String)  read(source, Contact.FieldPulse_Contact_Id__c)     ?? newModel.fieldPulseContactId;
+        newModel.mergedCustomerId        = (String)  read(source, Contact.Merged_Customer_Id__c)        ?? newModel.mergedCustomerId;
 
         return newModel;
     }
@@ -274,12 +286,16 @@ public with sharing class KJ_Model_Contact {
         this.mailingCountry          = DEFAULT_TEXT;
 
         // Metadata
+        this.archived                = DEFAULT_FLAG;
         this.ownerId                 = null;
         this.createdById             = null;
         this.lastModifiedById        = null;
         this.recordOrigin            = DEFAULT_ORIGIN;
         this.originRecordId          = null;
         this.originCreatedDate       = DEFAULT_DATE;
+        this.originAccountId         = null;
+        this.fieldPulseContactId     = null;
+        this.mergedCustomerId        = null;
     }
 
     //*--    Conversion ---------------------------------------------------------------------------
@@ -318,10 +334,14 @@ public with sharing class KJ_Model_Contact {
         put(newRecord, Contact.MailingCountry,               this.mailingCountry);
 
         // Metadata — CreatedById and LastModifiedById omitted, not writeable
+        put(newRecord, Contact.Archived__c,                  this.archived);
         put(newRecord, Contact.OwnerId,                      this.ownerId);
         put(newRecord, Contact.Record_Origin__c,             KJ_Model_Picklist.mapToString(this.recordOrigin));
         put(newRecord, Contact.Origin_Record_Id__c,          this.originRecordId);
         put(newRecord, Contact.Origin_Created_Date__c,       this.originCreatedDate);
+        put(newRecord, Contact.Origin_Account_Id__c,         this.originAccountId);
+        put(newRecord, Contact.FieldPulse_Contact_Id__c,     this.fieldPulseContactId);
+        put(newRecord, Contact.Merged_Customer_Id__c,        this.mergedCustomerId);
 
         return newRecord;
     }
@@ -422,6 +442,10 @@ public with sharing class KJ_Model_Contact {
     }
 
     // Metadata
+    public KJ_Model_Contact setArchived(Boolean initArchived){
+        this.archived = initArchived ?? this.archived;
+        return this;
+    }
     public KJ_Model_Contact setOwnerId(Id initOwnerId){
         this.ownerId = initOwnerId ?? this.ownerId;
         return this;
@@ -436,6 +460,18 @@ public with sharing class KJ_Model_Contact {
     }
     public KJ_Model_Contact setOriginCreatedDate(Date initOriginCreatedDate){
         this.originCreatedDate = initOriginCreatedDate ?? this.originCreatedDate;
+        return this;
+    }
+    public KJ_Model_Contact setOriginAccountId(String initOriginAccountId){
+        this.originAccountId = initOriginAccountId ?? this.originAccountId;
+        return this;
+    }
+    public KJ_Model_Contact setFieldPulseContactId(String initFieldPulseContactId){
+        this.fieldPulseContactId = initFieldPulseContactId ?? this.fieldPulseContactId;
+        return this;
+    }
+    public KJ_Model_Contact setMergedCustomerId(String initMergedCustomerId){
+        this.mergedCustomerId = initMergedCustomerId ?? this.mergedCustomerId;
         return this;
     }
 

@@ -15,7 +15,7 @@ Business-level page: `kjhc-docs:platforms/salesforce/data-model/contact.md`. Fra
 | Engine | `KJ_Engine_Contact` | `KJ_Engine/main/default/classes/contact/` |
 | Model | `KJ_Model_Contact` | `KJ_Model/main/default/classes/` |
 | Picklists | `KJ_Model_Picklist` (`Sector`, `ContactMethod`, `RecordOrigin`) | `KJ_Model/main/default/classes/` |
-| Metadata | `Contact` (11 custom fields) | `KJ_Model/main/default/objects/Contact/` |
+| Metadata | `Contact` (13 custom fields) | `KJ_Model/main/default/objects/Contact/` |
 
 ## Entry points
 - **Trigger:** `KJ_Dispatch_ContactTrigger`.
@@ -36,7 +36,12 @@ All in `KJ_Engine_Contact`.
 | Before update, delete; after update, delete, undelete | None |
 
 ## Model
-`KJ_Model_Contact` field groups: `VITAL_DATA` (`Id`, `FirstName`, `LastName`, `AccountId`, `Role__c`, `Contact_Sector__c`), `NOTES_DATA`, `COMMERCIAL_DATA` (`Department`), `CONTACT_DATA`, `LOCATION_DATA` (Mailing fields), `METADATA_DATA`.
+`KJ_Model_Contact` field groups: `VITAL_DATA` (`Id`, `FirstName`, `LastName`, `AccountId`, `Role__c`, `Contact_Sector__c`), `NOTES_DATA`, `COMMERCIAL_DATA` (`Department`), `CONTACT_DATA`, `LOCATION_DATA` (Mailing fields), `METADATA_DATA` (`Archived__c`, `OwnerId`, `CreatedById`, `LastModifiedById`, `Record_Origin__c`, `Origin_Record_Id__c`, `Origin_Created_Date__c`, `Origin_Account_Id__c`, `FieldPulse_Contact_Id__c`, `Merged_Customer_Id__c`).
+
+FieldPulse has no contact record of its own. The person lives on the FieldPulse customer (`first_name`, `last_name`, `email`, `phone`, plus `secondary_*` for a second person), checked live 2026-12-10. So a Contact's FieldPulse identity and merges come from the customer:
+- `FieldPulse_Contact_Id__c` is an external ID (indexed, not unique), like `FieldPulse_Account_Id__c`. `TODO(slate): Does it hold the FieldPulse customer id, and what do secondary contacts carry?`
+- `Merged_Customer_Id__c` mirrors FieldPulse's `merged_customer_id`, same as on Account. On the Contact of a customer that lost a FieldPulse merge it holds the surviving customer's FieldPulse Id. External ID, not unique.
+- `Archived__c` is a checkbox, default false, same as on Account. Nothing sets it yet.
 
 - `accountName` comes from `Account.Name`. Callers add `PARENT_FIELD_PATHS` (`'Account.Name'`) to their SOQL alongside `getFields()`.
 - `toRecord()` leaves out `accountName`.
@@ -54,5 +59,7 @@ Stable.
 ## Gaps
 - Validation and defaults run on insert only.
 - `'Phone'` and `'Email'` are hardcoded in the engine instead of using `KJ_Model_Picklist.mapToString(ContactMethod)`.
-- `FieldPulse_Contact_Id__c` isn't marked as an external ID (Account's `FieldPulse_Account_Id__c` is). `TODO(slate): Should it be?`
-- `FieldPulse_Contact_Id__c` and `Origin_Account_Id__c` aren't in the model.
+- `Archived__c`, `Merged_Customer_Id__c` and the external ID flag on `FieldPulse_Contact_Id__c` are in source and pass a dev dry run (88/88 local tests), but aren't deployed to dev or prod. After deploying, field access (Read/Edit) is needed for the `FieldPulse_Sync` permission set and System Administrator.
+- The `FieldPulse-Sync` user can't see Contact (found during the Account merge work, 12-08). Contact sync needs object access granted first.
+- `toRecord()` always writes `Archived__c` (default false), like `DoNotCall` and `HasOptedOutOfEmail`. A partial model used for an update would un-archive the Contact.
+- No engine logic uses `Archived__c` or `Merged_Customer_Id__c` yet, and Contact has no `archive` operation.

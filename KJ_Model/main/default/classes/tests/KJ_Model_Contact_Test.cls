@@ -97,11 +97,12 @@ public with sharing class KJ_Model_Contact_Test {
         Test.stopTest();
 
         Map<String, Object> populated = record.getPopulatedFieldsAsMap();
-        Assert.areEqual(2, populated.size(), 'A default model should only write its two non-null defaults');
+        Assert.areEqual(3, populated.size(), 'A default model should only write its three non-null defaults');
         Assert.areEqual(false, populated.get('DoNotCall'), 'DoNotCall should default to false');
         Assert.areEqual(false, populated.get('HasOptedOutOfEmail'), 'HasOptedOutOfEmail should default to false');
+        Assert.areEqual(false, populated.get('Archived__c'), 'Archived__c should default to false');
         Assert.areEqual(saved.Id, idRecord.Id, 'setRecordId should carry through to the record Id');
-        Assert.areEqual(3, idRecord.getPopulatedFieldsAsMap().size(), 'A model with only an Id should write just the Id and the two flags');
+        Assert.areEqual(4, idRecord.getPopulatedFieldsAsMap().size(), 'A model with only an Id should write just the Id and the three flags');
     }
 
     // Every setter feeds toRecord(); the record saves, and reading it back gives the same values.
@@ -135,10 +136,14 @@ public with sharing class KJ_Model_Contact_Test {
             .setOwnerId(UserInfo.getUserId())
             .setRecordOrigin(KJ_Model_Picklist.RecordOrigin.FIELDPULSE)
             .setOriginRecordId('FP-C-1001')
-            .setOriginCreatedDate(KJ_Tool_TestDataFactory.DEFAULT_DATE);
+            .setOriginCreatedDate(KJ_Tool_TestDataFactory.DEFAULT_DATE)
+            .setOriginAccountId('FP-A-1001')
+            .setFieldPulseContactId('FP-C-1001')
+            .setMergedCustomerId('FP-A-2002')
+            .setArchived(true);
 
         // Null is ignored by every setter, so these leave the values above in place
-        model.setLastName(null).setSector(null).setDoNotCall(null);
+        model.setLastName(null).setSector(null).setDoNotCall(null).setArchived(null);
 
         Test.startTest();
         Contact record = model.toRecord();
@@ -172,5 +177,9 @@ public with sharing class KJ_Model_Contact_Test {
         Assert.areEqual(KJ_Model_Picklist.RecordOrigin.FIELDPULSE, found.recordOrigin, 'Record origin should round trip');
         Assert.areEqual('FP-C-1001',           found.originRecordId,    'Origin record Id should round trip');
         Assert.areEqual(KJ_Tool_TestDataFactory.DEFAULT_DATE, found.originCreatedDate, 'Origin created date should round trip');
+        Assert.areEqual('FP-A-1001',           found.originAccountId,   'Origin account Id should round trip');
+        Assert.areEqual('FP-C-1001',           found.fieldPulseContactId, 'FieldPulse contact Id should round trip');
+        Assert.areEqual('FP-A-2002',           found.mergedCustomerId,  'Merged customer Id should round trip');
+        Assert.isTrue(found.archived,                                   'A null setArchived should keep the earlier value');
     }
 }
