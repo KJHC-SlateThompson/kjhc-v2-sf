@@ -10,6 +10,10 @@
 *       Helpers
 *       Routing                     receive() entry point
 *       Insert                      blanks filled, provided values kept, contact method validation
+*       Update                      contact method validation
+*       Delete                      related record guard, Salesforce merge losers
+*       FieldPulse Merge            Merged_Customer_Id__c: archive losers
+*       Archive                     archive() entry point
 *       Bulk                        200-record trigger batch
 */
 @isTest
@@ -35,10 +39,20 @@ public with sharing class KJ_Dispatch_Contact_Test {
 
     private static Map<Id, Contact> requery(List<Contact> records){
         return new Map<Id, Contact>([
-            SELECT Contact_Method_Preference__c, Contact_Sector__c, Record_Origin__c, Origin_Created_Date__c, Origin_Record_Id__c
+            SELECT Contact_Method_Preference__c, Contact_Sector__c, Record_Origin__c, Origin_Created_Date__c, Origin_Record_Id__c,
+                Archived__c, DoNotCall, LastName
             FROM Contact
             WHERE Id IN :records
         ]);
+    }
+
+    // Project with the given primary contact
+    private static Project__c insertProject(Id accountId, Id contactId){
+        Customer_Property__c property = KJ_Tool_TestDataFactory.createTestCustomerProperty(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, accountId);
+        insert property;
+        Project__c record = KJ_Tool_TestDataFactory.createTestProject(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, accountId, contactId, null, property.Id);
+        insert record;
+        return record;
     }
 
 
@@ -152,6 +166,139 @@ public with sharing class KJ_Dispatch_Contact_Test {
         );
         Assert.isTrue(results[1].isSuccess(), 'A mailing street alone should satisfy the contact method rule');
         Assert.isNull(requery(new List<Contact>{ mailOnly }).get(mailOnly.Id).Contact_Method_Preference__c, 'A mail-only Contact should get no phone/email preference');
+    }
+
+
+    //*-- Update ----------------------------------------------------------------------------------
+    // One partial-success update: clearing every contact method is blocked; clearing one of two, or an
+    // edit that leaves the contact methods alone, goes through.
+    @isTest
+    static void update_ContactMethodValidation_MixedPath(){
+        Account parent = insertAccount(KJ_Model_Picklist.Sector.RESIDENTIAL);
+        Contact clearsAll = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        Contact clearsOne = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, KJ_Tool_TestDataFactory.DEFAULT_EMAIL, null);
+        Contact notesOnly = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        insert new List<Contact>{ clearsAll, clearsOne, notesOnly };
+
+        Test.startTest();
+        List<Database.SaveResult> results = Database.update(new List<Contact>{
+            new Contact(Id = clearsAll.Id, Phone = null),
+            new Contact(Id = clearsOne.Id, Phone = null),
+            new Contact(Id = notesOnly.Id, Contact_Notes__c = 'Methods untouched.')
+        }, false);
+        Test.stopTest();
+
+        Assert.isFalse(results[0].isSuccess(), 'Clearing the only contact method should be blocked');
+        Assert.areEqual(
+            'Contact does not have any of the following contact methods: Phone, Email, Mailing Address',
+            results[0].getErrors()[0].getMessage(),
+            'The blocked update should list the missing contact methods'
+        );
+        Assert.isTrue(results[1].isSuccess(), 'Clearing one of two contact methods should go through');
+        Assert.isTrue(results[2].isSuccess(), 'An edit that leaves the contact methods alone should go through');
+    }
+
+
+    //*-- Delete ----------------------------------------------------------------------------------
+    // One partial-success delete: the Contact on a Project is blocked, the other goes through.
+    @isTest
+    static void delete_RelatedRecordGuard_MixedPath(){
+        Account parent = insertAccount(KJ_Model_Picklist.Sector.RESIDENTIAL);
+        Contact withProject = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        Contact standalone  = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        insert new List<Contact>{ withProject, standalone };
+        Project__c project = insertProject(parent.Id, withProject.Id);
+
+        Test.startTest();
+        List<Database.DeleteResult> results = Database.delete(new List<Contact>{ withProject, standalone }, false);
+        Test.stopTest();
+
+        Assert.isFalse(results[0].isSuccess(), 'A Contact on a Project should not be deletable');
+        Assert.areEqual(
+            'This Contact has related records. Archive it instead of deleting it.',
+            results[0].getErrors()[0].getMessage(),
+            'The blocked delete should tell the user to archive instead'
+        );
+        Assert.isTrue(results[1].isSuccess(), 'A Contact with no related records should delete');
+        Assert.areEqual(withProject.Id, [SELECT Primary_Contact__c FROM Project__c WHERE Id = :project.Id].Primary_Contact__c, 'The blocked delete should keep the Project\'s contact');
+    }
+
+    // A merge deletes the losing Contact after moving its children to the master, so the guard lets it through.
+    @isTest
+    static void merge_LoserWithRelatedRecords_HappyPath(){
+        Account parent = insertAccount(KJ_Model_Picklist.Sector.RESIDENTIAL);
+        Contact master = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        Contact loser  = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        insert new List<Contact>{ master, loser };
+        Project__c project = insertProject(parent.Id, loser.Id);
+
+        Test.startTest();
+        // The master is passed with only its Id: merge saves its fields, and the in-memory copy lacks what the engine filled
+        Database.MergeResult result = Database.merge(new Contact(Id = master.Id), loser.Id, false);
+        Test.stopTest();
+
+        Assert.isTrue(result.isSuccess(), 'A merge loser with related records should be deletable: ' + result.getErrors());
+        Assert.areEqual(master.Id, [SELECT Primary_Contact__c FROM Project__c WHERE Id = :project.Id].Primary_Contact__c, 'The loser\'s Project should move to the master');
+        Assert.areEqual(0, [SELECT COUNT() FROM Contact WHERE Id = :loser.Id], 'The loser should be deleted');
+    }
+
+
+    //*-- FieldPulse Merge ------------------------------------------------------------------------
+    // FieldPulse merged a customer into FP-KEEP, and the sync sets Merged_Customer_Id__c on its Contact,
+    // either on insert or on a later update. Both losers are archived; the survivor is left as it was.
+    @isTest
+    static void merge_FieldPulseMergeArchivesLoser_HappyPath(){
+        Account parent = insertAccount(KJ_Model_Picklist.Sector.RESIDENTIAL);
+        Contact survivor      = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        Contact updatedLoser  = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        Contact insertedLoser = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        insertedLoser.Merged_Customer_Id__c = 'FP-KEEP';
+        insert new List<Contact>{ survivor, updatedLoser };
+
+        Test.startTest();
+        insert insertedLoser;
+        update new Contact(Id = updatedLoser.Id, Merged_Customer_Id__c = 'FP-KEEP');
+        Test.stopTest();
+
+        Map<Id, Contact> found = requery(new List<Contact>{ survivor, updatedLoser, insertedLoser });
+        Assert.isTrue(found.get(insertedLoser.Id).Archived__c, 'A Contact inserted as a FieldPulse merge loser should be archived');
+        Assert.isTrue(found.get(updatedLoser.Id).Archived__c, 'A Contact whose customer lost a FieldPulse merge should be archived');
+        Assert.isFalse(found.get(survivor.Id).Archived__c, 'The survivor should not be archived');
+    }
+
+
+    //*-- Archive ---------------------------------------------------------------------------------
+    // Null package, empty bundle and a non-Contact entry are rejected; a real Contact entry is archived
+    // with the rest of the record untouched, opt-outs included.
+    @isTest
+    static void archive_HappyAndFailPaths(){
+        Contact record = KJ_Tool_TestDataFactory.createTestContact();
+        record.DoNotCall = true;
+        insert record;
+        KJ_Tool_DataBundle bundle = KJ_Tool_DataBundle.build(
+            KJ_Tool_DataEntry.build(KJ_Model_Contact.build(new Contact(Id = record.Id))).withLabel('Contact')
+        );
+        KJ_Tool_DataBundle wrongTypeBundle = KJ_Tool_DataBundle.build(
+            KJ_Tool_DataEntry.build('Not a Contact model').withLabel('Contact')
+        );
+
+        Test.startTest();
+        KJ_Tool_Package nullPkg      = KJ_Dispatch_Contact.archive(null);
+        KJ_Tool_Package emptyPkg     = KJ_Dispatch_Contact.archive(KJ_Tool_Package.build());
+        KJ_Tool_Package wrongTypePkg = KJ_Dispatch_Contact.archive(KJ_Tool_Package.build(wrongTypeBundle));
+        KJ_Tool_Package pkg          = KJ_Dispatch_Contact.archive(KJ_Tool_Package.build(bundle));
+        Test.stopTest();
+
+        Assert.areEqual(KJ_Tool_Exception.Code.INVALID_CONTEXT, nullPkg.result.exceptions[0].code, 'A null package should report INVALID_CONTEXT');
+        Assert.areEqual(KJ_Tool_Exception.Code.MISSING_DATA, emptyPkg.result.exceptions[0].code, 'An empty bundle should report MISSING_DATA');
+        Assert.isFalse(wrongTypePkg.result.isSuccess, 'A non-Contact entry should fail');
+        Assert.areEqual(KJ_Tool_Exception.Code.MISSING_DATA, wrongTypePkg.result.exceptions[0].code, 'A non-Contact entry should report MISSING_DATA');
+
+        Assert.isTrue(pkg.result.isSuccess, 'Archiving a real Contact should succeed');
+        Contact found = requery(new List<Contact>{ record }).get(record.Id);
+        Assert.isTrue(found.Archived__c, 'The Contact should be marked Archived');
+        Assert.isTrue(found.DoNotCall, 'Archiving should not clear Do Not Call');
+        Assert.areEqual(record.LastName, found.LastName, 'Archiving should not change other fields');
     }
 
 

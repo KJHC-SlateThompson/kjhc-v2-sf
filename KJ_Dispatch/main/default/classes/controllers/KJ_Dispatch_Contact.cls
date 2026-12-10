@@ -29,7 +29,23 @@ public with sharing class KJ_Dispatch_Contact {
         return pkg;
     }
 
-    // Internal/Private methods 
+    public static KJ_Tool_Package archive(KJ_Tool_Package pkg){
+        // null check
+        if(pkg !== (pkg = KJ_Tool_Package.nullCheck(pkg))) { return pkg; }
+
+        try{
+            KJ_Engine_Contact.archive(pkg);
+        }
+        catch (Exception e) {
+            pkg.result.addException(
+                KJ_Tool_Exception.fatal(e, KJ_Tool_Exception.Code.OPERATION_ERROR)
+            );
+        }
+
+        return pkg;
+    }
+
+    // Internal/Private methods
     private static void route(KJ_Tool_Package pkg){
         if (pkg.triggerContext == null) {
             KJ_Tool_Exception newException = KJ_Tool_Exception.fatal(
