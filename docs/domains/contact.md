@@ -60,7 +60,9 @@ Stable.
 - Validation and defaults run on insert only.
 - `'Phone'` and `'Email'` are hardcoded in the engine instead of using `KJ_Model_Picklist.mapToString(ContactMethod)`.
 - `Archived__c`, `Merged_Customer_Id__c` and the external ID flag on `FieldPulse_Contact_Id__c` were deployed to dev on 2026-12-10 with `KJ_Model_Contact` and its test (88/88 local tests). Not in prod.
-- In dev, `Archived__c` and `Merged_Customer_Id__c` have no field access for System Administrator or `FieldPulse_Sync`. Both need Read/Edit.
-- The `FieldPulse_Sync` permission set has no Contact object access in dev. Contact sync needs it granted first.
+- Access in dev, granted 2026-12-10 in the org (not in source):
+  - `FieldPulse_Sync` has Contact Read, Create, Edit and View All, with no Delete and no Modify All, the same as its Account access. It has Read/Edit on all 28 permissionable Contact fields (`MailingAddress` covers the mailing components). `Contact_Sector__c` is required, so it needs no field access.
+  - System Administrator has Read/Edit on `Archived__c` and `Merged_Customer_Id__c`.
+- Prod has neither the fields nor this access.
 - `toRecord()` always writes `Archived__c` (default false), like `DoNotCall` and `HasOptedOutOfEmail`. A partial model used for an update would un-archive the Contact.
 - No engine logic uses `Archived__c` or `Merged_Customer_Id__c` yet, and Contact has no `archive` operation.
