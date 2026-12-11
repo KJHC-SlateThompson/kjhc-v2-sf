@@ -67,11 +67,12 @@ Before insert/update, the losing Contact is archived (`Archived__c = true`). It 
 Stable. Trigger pipeline, automations, model and `archive` are built and tested.
 
 ## Gaps
-- Deployed to dev on 2026-12-10: `Archived__c`, `Merged_Customer_Id__c`, the external ID flag on `FieldPulse_Contact_Id__c`, `KJ_Model_Contact`, `KJ_Engine_Contact`, `KJ_Dispatch_Contact` and both test classes (93/93 local tests). Nothing is in prod.
+- Deployed to dev on 2026-12-10: `Archived__c`, `Merged_Customer_Id__c`, the external ID flag on `FieldPulse_Contact_Id__c`, `KJ_Model_Contact`, `KJ_Engine_Contact`, `KJ_Dispatch_Contact` and both test classes (93/93 local tests).
+- Deployed to prod on 2026-12-11: the three fields first (0AfWj000002hWrVKAU), then the classes (0AfWj000002hWxxKAE), 93/93 local tests. The classes have to wait for the field access: deployed together, `archive_HappyAndFailPaths` fails with "fields being inaccessible on Sobject Contact", because the deploying admin has no access to a field created in the same deploy.
 - Access in dev, granted 2026-12-10 in the org (not in source):
   - `FieldPulse_Sync` has Contact Read, Create, Edit and View All, with no Delete and no Modify All, the same as its Account access. It has Read/Edit on all 28 permissionable Contact fields (`MailingAddress` covers the mailing components). `Contact_Sector__c` is required, so it needs no field access.
   - System Administrator has Read/Edit on `Archived__c` and `Merged_Customer_Id__c`.
-- Prod has neither the fields nor this access.
+- Access in prod, granted 2026-12-11 in the org (not in source): `FieldPulse_Sync` already had the same Contact object access and the other Contact fields (38 editable), so only Read/Edit on `Archived__c` and `Merged_Customer_Id__c` was added, for it and for System Administrator.
 - `toRecord()` always writes `Archived__c` (default false), like `DoNotCall` and `HasOptedOutOfEmail`. A partial model used for an update would un-archive the Contact and clear opt-outs. `archive` avoids this by writing only `Archived__c`.
 - Deleting a Contact that is an Account's `Account_Primary_Contact__c` isn't blocked; the lookup is SetNull. `TODO(slate): Should being an Account's primary contact block the delete?`
 - `Record_Origin__c` is a Text field. The engine writes `'KJHC Salesforce V2'`, which `KJ_Model_Picklist.mapToRecordOrigin` maps to `UNKNOWN`.

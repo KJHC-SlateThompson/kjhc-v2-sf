@@ -163,7 +163,7 @@ sf apex run test --class-names KJ_Dispatch_Contact_Test --result-format human --
 
 ## 7. Status and gaps
 
-**Status.** Deployed to dev on 2026-12-10, 93 of 93 local tests passing. Not in prod.
+**Status.** Deployed to dev on 2026-12-10 and to prod on 2026-12-11, 93 of 93 local tests passing in both.
 
 **Gaps.**
 - The FieldPulse → Salesforce Contact mapping isn't built, so 5.5 hasn't run on real sync data.
