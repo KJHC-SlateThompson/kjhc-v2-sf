@@ -5,11 +5,11 @@
 *   Description: This class is built to hold the operations needed for the account object
 *
 *   Index:
-*       Constants                   private
-*       Member Variables            private
-*       Static Methods              public
+*       Member Variables
+*       Constants       
+*       Static Methods              
 *           Triggered methods
-*           Called methods          archive
+*           Called methods          
 */
 public with sharing class KJ_Engine_Account {
 
@@ -27,47 +27,12 @@ public with sharing class KJ_Engine_Account {
         KJ_Tool_TriggerContext ctx = pkg.triggerContext;
 
         for(Account record : (List<Account>) ctx.newList){
-            // Customer Since: set the first time the Account becomes a Current Customer
-            KJ_Model_Picklist.AccountStatus recordAccountStatus = KJ_Model_Picklist.mapToAccountStatus(record.Account_Status__c);
-            if(
-                recordAccountStatus == KJ_Model_Picklist.AccountStatus.CURRENT_CUSTOMER &&
-                record.Customer_Since__c == null
-                ){
-                record.Customer_Since__c = System.today();
-            }
-
-            // Setting Default Record Origin
-            if(record.Record_Origin__c == null || record.Record_Origin__c == ''){
-                record.Record_Origin__c = 'KJHC Salesforce V2';
-            }
-
-            // Origin Created Date: the insert date when no origin system provided one
-            if(record.Origin_Created_Date__c == null){
-                record.Origin_Created_Date__c = System.today();
-            }
-
-            // Setting Billing Address from Service Address if blank
-            // (compound address fields are read-only and null in before triggers, so use the component fields)
-            if(String.isBlank(record.BillingStreet) && String.isNotBlank(record.Service_Address__Street__s)){
-                record.BillingStreet     = record.Service_Address__Street__s;
-                record.BillingCity       = record.Service_Address__City__s;
-                record.BillingStateCode   = record.Service_Address__StateCode__s;
-                record.BillingPostalCode  = record.Service_Address__PostalCode__s;
-                record.BillingCountryCode = record.Service_Address__CountryCode__s;
-            }
-
-            // Setting Default Service Territory
-            if(record.Branch_Territory__c == null){
-                switch on record.Service_Address__StateCode__s {
-                    when 'AR'{ record.Branch_Territory__c = 'NWA'; }
-                    when 'OK'{ record.Branch_Territory__c = 'Tulsa'; }
-                }
-            }
-
-            // FieldPulse merge: an Account that lost a merge in FieldPulse is archived
-            if(String.isNotBlank(record.Merged_Customer_Id__c)){
-                record.Archived__c = true;
-            }
+            fillCustomerSince(record);
+            fillRecordOrigin(record);
+            fillOriginCreatedDate(record);
+            fillBillingFromServiceAddress(record);
+            fillBranchTerritory(record);
+            archiveMergedAccount(record);
         }
     }
     public static void onBeforeUpdate(KJ_Tool_Package pkg){
@@ -75,38 +40,26 @@ public with sharing class KJ_Engine_Account {
 
         for(Account record : (List<Account>) ctx.newList){
             Account oldRecord = (Account) ctx.oldMap.get(record.Id);
-            // Customer Since: set the first time the Account becomes a Current Customer
-            KJ_Model_Picklist.AccountStatus recordAccountStatus = KJ_Model_Picklist.mapToAccountStatus(record.Account_Status__c);
-            if(
-                recordAccountStatus == KJ_Model_Picklist.AccountStatus.CURRENT_CUSTOMER &&
-                record.Account_Status__c != oldRecord.Account_Status__c &&
-                record.Customer_Since__c == null
-                ){
-                record.Customer_Since__c = System.today();
-            }
-
-            // FieldPulse merge: archived when the Account loses a merge in FieldPulse
-            if(String.isNotBlank(record.Merged_Customer_Id__c) && record.Merged_Customer_Id__c != oldRecord.Merged_Customer_Id__c){
-                record.Archived__c = true;
-            }
+           
+            stampCustomerSince(record);
+            archiveMergedAccount(record, oldRecord);
         }
 
     }
     public static void onBeforeDelete(KJ_Tool_Package pkg){
         KJ_Tool_TriggerContext ctx = pkg.triggerContext;
 
-        // Note Accounts that still have related records; onAfterDelete blocks them unless they lost a merge.
-        // Customer Properties are already blocked by their Restrict lookup.
+        // runs a for loop on accounts found in the pkg for deletion, gethering the Id of child objects. Inside the for loop, if any of the accounts have child records, they are flagged on the accountsWithRelatedRecords variable for the engine 
         for(Account found : [
             SELECT Id,
-                (SELECT Id FROM Contacts LIMIT 1),
+                (SELECT Id FROM Contacts LIMIT 1), // collecting child objects
                 (SELECT Id FROM Jobs__r LIMIT 1),
                 (SELECT Id FROM Memberships__r LIMIT 1),
                 (SELECT Id FROM Projects__r LIMIT 1)
             FROM Account
-            WHERE Id IN :ctx.oldMap.keySet()
+            WHERE Id IN :ctx.oldMap.keySet() // set of Ids of accounts to be deleted
         ]){
-            if(
+            if( // this if statement tracks accounts with related records (for use in afterDelete)
                 !found.Contacts.isEmpty() ||
                 !found.Jobs__r.isEmpty() ||
                 !found.Memberships__r.isEmpty() ||
@@ -145,6 +98,59 @@ public with sharing class KJ_Engine_Account {
     public static void onAfterUndelete(KJ_Tool_Package pkg){}
 
     // Called methods
+    // 5.1 Stamp customer since
+    private static void fillCustomerSince(Account record){
+        KJ_Model_Picklist.AccountStatus recordAccountStatus = KJ_Model_Picklist.mapToAccountStatus(record.Account_Status__c);
+        if(
+            recordAccountStatus == KJ_Model_Picklist.AccountStatus.CURRENT_CUSTOMER &&
+            record.Customer_Since__c == null
+        ){
+            record.Customer_Since__c = System.today();
+        }
+    }
+    // 5.2 Default the Record Origin to KJHC Salesforce V2
+    private static void fillRecordOrigin(Account record){
+        if(record.Record_Origin__c == null || record.Record_Origin__c == ''){
+            record.Record_Origin__c = 'KJHC Salesforce V2';
+        }
+    }
+    // 5.3 Default the Origin Created Date to the insert date
+    private static void fillOriginCreatedDate(Account record){
+        if(record.Origin_Created_Date__c == null){
+            record.Origin_Created_Date__c = System.today();
+        }
+    }
+    // 5.4 Fill an empty Billing Address from the Service Address
+    private static void fillBillingFromServiceAddress(Account record){
+        if(String.isBlank(record.BillingStreet) && String.isNotBlank(record.Service_Address__Street__s)){
+            record.BillingStreet     = record.Service_Address__Street__s;
+            record.BillingCity       = record.Service_Address__City__s;
+            record.BillingStateCode   = record.Service_Address__StateCode__s;
+            record.BillingPostalCode  = record.Service_Address__PostalCode__s;
+            record.BillingCountryCode = record.Service_Address__CountryCode__s;
+        }
+    }
+    // 5.5 Default the Branch Territory from the service state
+    public static void fillBranchTerritory(Account record){
+        if(record.Branch_Territory__c == null && record){
+            switch on record.Service_Address__StateCode__s {
+                when 'AR'{ record.Branch_Territory__c = 'NWA'; }
+                when 'OK'{ record.Branch_Territory__c = 'Tulsa'; }
+            }
+        }
+    }
+    // 5.7 Archive an Account that lost a FieldPulse merge
+    public static void archiveMergedAccount(Account record){
+        if(String.isNotBlank(record.Merged_Customer_Id__c)){
+            record.Archived__c = true;
+        }
+    }
+    public static void archiveMergedAccount(Account record, Account oldRecord){
+        if(String.isNotBlank(record.Merged_Customer_Id__c) && record.Merged_Customer_Id__c != oldRecord.Merged_Customer_Id__c){
+            record.Archived__c = true;
+        }
+    }
+    // 5.9 Archive Accounts on request
     public static KJ_Tool_Package archive(KJ_Tool_Package pkg){
         List<KJ_Model_Account> accounts = new List<KJ_Model_Account>();
 

@@ -144,6 +144,8 @@ An operation is one unit of Account logic. Most are steps inside the engine's tr
 After undelete runs nothing yet.
 
 ### 5.1 Stamp Customer Since the first time an Account becomes a Current Customer
+Method: private static void KJ_Engine_Account.stampCustomerSince()
+
 Sets `Customer_Since__c` to today when the status maps to Current Customer and `Customer_Since__c` is blank. On update it only fires when the status itself changed, so editing another field on a Current Customer doesn't stamp it. A date someone entered is kept.
 
 ### 5.2 Default the Record Origin to KJHC Salesforce V2
