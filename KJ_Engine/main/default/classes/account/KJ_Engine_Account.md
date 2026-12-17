@@ -118,8 +118,8 @@ Every input reaches the engine as a `KJ_Tool_Package` from `KJ_Dispatch_Account`
 
 | Case | Level · code | Operation |
 |---|---|---|
-| Delete of an Account with related records | `addError` | 5.8 |
-| `archive` received no Accounts | HIGH · `MISSING_DATA` | 5.9 |
+| Delete of an Account with related records | `addError` | 5.9 |
+| `archive` received no Accounts | HIGH · `MISSING_DATA` | 5.10 |
 
 ---
 
@@ -138,13 +138,14 @@ An operation is one unit of Account logic. Most are steps inside the engine's tr
 | 5.5 Default the Branch Territory | ● | | | | | | |
 | 5.6 Stamp the Origin Record Id | | | ● | | | | |
 | 5.7 Archive a merge loser | ● | ● | | | | | |
-| 5.8 Block deletes with related records | | | | | ● | ● | |
-| 5.9 Archive on request | | | | | | | ● |
+| 5.8 Flag Accounts with related records | | | | | ● | | |
+| 5.9 Block deletes with related records | | | | | | ● | |
+| 5.10 Archive on request | | | | | | | ● |
 
 After undelete runs nothing yet.
 
 ### 5.1 Stamp Customer Since the first time an Account becomes a Current Customer
-Method: private static void KJ_Engine_Account.stampCustomerSince()
+Methods: private static void KJ_Engine_Account.fillCustomerSince() (insert), private static void KJ_Engine_Account.stampCustomerSince() (update)
 
 Sets `Customer_Since__c` to today when the status maps to Current Customer and `Customer_Since__c` is blank. On update it only fires when the status itself changed, so editing another field on a Current Customer doesn't stamp it. A date someone entered is kept.
 
@@ -161,19 +162,26 @@ On insert, when `BillingStreet` is blank and the service street isn't, copies st
 Sets `Branch_Territory__c` on insert when it's blank: `AR` → NWA, `OK` → Tulsa. Other states stay blank.
 
 ### 5.6 Stamp Origin Record Id with the Account's own Salesforce Id
+Method: private static void KJ_Engine_Account.fillOriginRecordId()
+
 After insert, sets `Origin_Record_Id__c` to the record's Salesforce Id when it's blank. The Id doesn't exist before insert, so this costs one extra update per batch. Records from an origin system arrive with that system's Id and skip it.
 
 ### 5.7 Archive an Account that lost a FieldPulse merge
 Sets `Archived__c` to true when `Merged_Customer_Id__c` is set on insert, or changes to a value on update. The Account is kept, not deleted. It holds the record of the merge and keeps its related records. They aren't moved to the surviving Account.
 
-### 5.8 Block deletes of Accounts that still have related records
-Deleting an Account with history would orphan it, so the delete is refused and the user is told to archive instead. Two steps, because Salesforce only sets `MasterRecordId` in after delete:
-1. Before delete: note each Account that has a Contact, Job, Membership or Project.
-2. After delete: block the noted Accounts, unless `MasterRecordId` is set. That's a Salesforce merge, and the children have already moved to the master.
+### 5.8 Flag Accounts that still have related records
+Method: private static void KJ_Engine_Account.flagRelatedRecords()
+
+Before delete, queries the Accounts being deleted once and flags each one that has a Contact, Job, Membership or Project in `accountsWithRelatedRecords`. It blocks nothing. 5.9 uses the list.
 
 Customer Properties don't need checking. Their lookup is Restrict, so Salesforce blocks the delete on its own.
 
-### 5.9 Archive Accounts on request
+### 5.9 Block deletes of Accounts that still have related records
+Method: private static void KJ_Engine_Account.blockDelete()
+
+Deleting an Account with history would orphan it, so the delete is refused and the user is told to archive instead. After delete, blocks each Account flagged by 5.8, unless `MasterRecordId` is set. That's a Salesforce merge, and the children have already moved to the master. The block waits for after delete because Salesforce only sets `MasterRecordId` there.
+
+### 5.10 Archive Accounts on request
 `archive(pkg)`, called through `KJ_Dispatch_Account.archive(pkg)`. Sets `Archived__c` to true on every Account in the data bundle and updates them in one DML. An empty bundle gets a HIGH `MISSING_DATA`. Any exception becomes a FATAL `OPERATION_ERROR` in the controller.
 
 ---
@@ -191,8 +199,8 @@ sf apex run test --class-names KJ_Dispatch_Account_Test --result-format human --
 | Routing | `receive_InvalidPackages_FailPath`, `receive_EmptyTriggerContext_HappyPath` |
 | 5.1–5.6 | `insert_FillsBlanks_HappyPath`, `insert_KeepsProvidedValues_HappyPath`, `update_CustomerSince_HappyPath` |
 | 5.7 | `merge_FieldPulseMergeArchivesLoser_HappyPath` |
-| 5.8 | `delete_RelatedRecordGuard_MixedPath`, `merge_LoserWithRelatedRecords_HappyPath` |
-| 5.9 | `archive_HappyAndFailPaths` |
+| 5.8–5.9 | `delete_RelatedRecordGuard_MixedPath`, `merge_LoserWithRelatedRecords_HappyPath` |
+| 5.10 | `archive_HappyAndFailPaths` |
 | All, at volume | `accountTrigger_BulkBatch_HappyPath` (200 records through insert, update, delete and undelete) |
 
 ---
@@ -203,8 +211,8 @@ sf apex run test --class-names KJ_Dispatch_Account_Test --result-format human --
 
 **Gaps.** Known differences between how the engine works and how it should. Each is a candidate for the next change cycle.
 - A FieldPulse merge doesn't move the losing Account's related records. Moving them needs the `FieldPulse-Sync` user to have access to Contact, Customer Property, Job, Membership and Project, which it doesn't.
-- 5.8 calls `addError` directly instead of adding to `pkg.result`.
-- 5.9's `instanceof` check has an empty body. An entry that isn't an Account throws on the cast and surfaces as FATAL `OPERATION_ERROR`.
+- 5.9 calls `addError` directly instead of adding to `pkg.result`.
+- 5.10's `instanceof` check has an empty body. An entry that isn't an Account throws on the cast and surfaces as FATAL `OPERATION_ERROR`.
 - 5.2 writes `KJHC Salesforce V2`, which `KJ_Model_Picklist.mapToRecordOrigin` maps to `UNKNOWN`.
 - 5.4 and 5.5 run on insert only.
 - After undelete does nothing. Undelete handling is planned with the Salesforce operations phase.

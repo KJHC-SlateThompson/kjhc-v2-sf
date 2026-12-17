@@ -41,7 +41,7 @@ public with sharing class KJ_Engine_Account {
         for(Account record : (List<Account>) ctx.newList){
             Account oldRecord = (Account) ctx.oldMap.get(record.Id);
            
-            stampCustomerSince(record);
+            stampCustomerSince(record, oldRecord);
             archiveMergedAccount(record, oldRecord);
         }
 
@@ -49,37 +49,18 @@ public with sharing class KJ_Engine_Account {
     public static void onBeforeDelete(KJ_Tool_Package pkg){
         KJ_Tool_TriggerContext ctx = pkg.triggerContext;
 
-        // runs a for loop on accounts found in the pkg for deletion, gethering the Id of child objects. Inside the for loop, if any of the accounts have child records, they are flagged on the accountsWithRelatedRecords variable for the engine 
-        for(Account found : [
-            SELECT Id,
-                (SELECT Id FROM Contacts LIMIT 1), // collecting child objects
-                (SELECT Id FROM Jobs__r LIMIT 1),
-                (SELECT Id FROM Memberships__r LIMIT 1),
-                (SELECT Id FROM Projects__r LIMIT 1)
-            FROM Account
-            WHERE Id IN :ctx.oldMap.keySet() // set of Ids of accounts to be deleted
-        ]){
-            if( // this if statement tracks accounts with related records (for use in afterDelete)
-                !found.Contacts.isEmpty() ||
-                !found.Jobs__r.isEmpty() ||
-                !found.Memberships__r.isEmpty() ||
-                !found.Projects__r.isEmpty()
-            ){
-                accountsWithRelatedRecords.add(found.Id);
-            }
-        }
+        flagRelatedRecords(ctx.oldMap.keySet());
     }
 
     public static void onAfterInsert(KJ_Tool_Package pkg){
         KJ_Tool_TriggerContext ctx = pkg.triggerContext;
 
-        // Origin Record Id: the Salesforce Id when no origin system provided one (the Id only exists after insert)
         Map<Id, SObject> updates = new Map<Id, SObject>();
+
         for(Account record : (List<Account>) ctx.newList){
-            if(String.isBlank(record.Origin_Record_Id__c)){
-                updates.put(record.Id, new Account(Id = record.Id, Origin_Record_Id__c = record.Id));
-            }
+            fillOriginRecordId(record, updates);
         }
+
         if(!updates.isEmpty()){
             update updates.values();
         }
@@ -88,11 +69,8 @@ public with sharing class KJ_Engine_Account {
     public static void onAfterDelete(KJ_Tool_Package pkg){
         KJ_Tool_TriggerContext ctx = pkg.triggerContext;
 
-        // Block the delete of Accounts with related records, except merge losers (MasterRecordId set)
         for(Account record : (List<Account>) ctx.oldList){
-            if(accountsWithRelatedRecords.remove(record.Id) && record.MasterRecordId == null){
-                record.addError(RELATED_RECORDS_ERROR);
-            }
+            blockDelete(record);
         }
     }
     public static void onAfterUndelete(KJ_Tool_Package pkg){}
@@ -106,6 +84,11 @@ public with sharing class KJ_Engine_Account {
             record.Customer_Since__c == null
         ){
             record.Customer_Since__c = System.today();
+        }
+    }
+    private static void stampCustomerSince(Account record, Account oldRecord){
+        if(record.Account_Status__c != oldRecord.Account_Status__c){
+            fillCustomerSince(record);
         }
     }
     // 5.2 Default the Record Origin to KJHC Salesforce V2
@@ -132,11 +115,17 @@ public with sharing class KJ_Engine_Account {
     }
     // 5.5 Default the Branch Territory from the service state
     public static void fillBranchTerritory(Account record){
-        if(record.Branch_Territory__c == null && record){
+        if(record.Branch_Territory__c == null){
             switch on record.Service_Address__StateCode__s {
                 when 'AR'{ record.Branch_Territory__c = 'NWA'; }
                 when 'OK'{ record.Branch_Territory__c = 'Tulsa'; }
             }
+        }
+    }
+    //5.6 Default the Origin Record Id to the Salesforce Id (the Id only exists after insert)
+    private static void fillOriginRecordId(Account record, Map<Id, SObject> updates){
+        if(String.isBlank(record.Origin_Record_Id__c)){
+            updates.put(record.Id, new Account(Id = record.Id, Origin_Record_Id__c = record.Id));
         }
     }
     // 5.7 Archive an Account that lost a FieldPulse merge
@@ -150,7 +139,34 @@ public with sharing class KJ_Engine_Account {
             record.Archived__c = true;
         }
     }
-    // 5.9 Archive Accounts on request
+    // 5.8 Flag each Account being deleted that has a Contact, Job, Membership or Project
+    private static void flagRelatedRecords(Set<Id> accountIds){
+        for(Account found : [
+            SELECT Id,
+                (SELECT Id FROM Contacts LIMIT 1),
+                (SELECT Id FROM Jobs__r LIMIT 1),
+                (SELECT Id FROM Memberships__r LIMIT 1),
+                (SELECT Id FROM Projects__r LIMIT 1)
+            FROM Account
+            WHERE Id IN :accountIds
+        ]){
+            if(
+                !found.Contacts.isEmpty() ||
+                !found.Jobs__r.isEmpty() ||
+                !found.Memberships__r.isEmpty() ||
+                !found.Projects__r.isEmpty()
+            ){
+                accountsWithRelatedRecords.add(found.Id);
+            }
+        }
+    }
+    // 5.9 Block deletes of Accounts that still have related records, except merge losers (MasterRecordId set)
+    private static void blockDelete(Account record){
+        if(accountsWithRelatedRecords.remove(record.Id) && record.MasterRecordId == null){
+            record.addError(RELATED_RECORDS_ERROR);
+        }
+    }
+    // 5.10 Archive Accounts on request
     public static KJ_Tool_Package archive(KJ_Tool_Package pkg){
         List<KJ_Model_Account> accounts = new List<KJ_Model_Account>();
 
