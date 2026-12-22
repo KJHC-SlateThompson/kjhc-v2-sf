@@ -9,7 +9,8 @@
 *   Index:
 *       Helpers
 *       Routing                     receive() entry point
-*       Insert                      blanks filled, provided values kept, date validation
+*       Insert                      blanks filled, provided values kept, Account and date validation
+*       Update                      Account and date validation, expiration follows the start
 *       Bulk                        200-record trigger batch
 */
 @isTest
@@ -123,6 +124,54 @@ public with sharing class KJ_Dispatch_Membership_Test {
         Assert.isFalse(results[1].isSuccess(), 'An expiration before the start date should be blocked');
         Assert.areEqual(expected, results[1].getErrors()[0].getMessage(), 'The backward error should explain the date rule');
         Assert.isTrue(results[2].isSuccess(), 'An expiration after the start date should be allowed');
+    }
+
+
+    // One partial-success insert: a Membership with no Account is blocked. Several at once on one Account are fine.
+    @isTest
+    static void insert_AccountValidation_MixedPath(){
+        Account member = insertAccount();
+        Membership__c noAccount = membershipWithDates(null, null, null);
+        Membership__c first     = membershipWithDates(member.Id, null, null);
+        Membership__c second    = membershipWithDates(member.Id, null, null);
+
+        Test.startTest();
+        List<Database.SaveResult> results = Database.insert(new List<Membership__c>{ noAccount, first, second }, false);
+        Test.stopTest();
+
+        Assert.isFalse(results[0].isSuccess(), 'A Membership with no Account should be blocked');
+        Assert.areEqual('No Member Account. Member Account required.', results[0].getErrors()[0].getMessage(), 'The error should name the missing Account');
+        Assert.isTrue(results[1].isSuccess() && results[2].isSuccess(), 'An Account should be able to hold several Memberships at once');
+    }
+
+
+    //*-- Update ----------------------------------------------------------------------------------
+    // One partial-success update: clearing the Account and an expiration before the start are blocked. A one year
+    // expiration follows a new start; one someone chose stays put.
+    @isTest
+    static void update_TermAndAccount_MixedPath(){
+        Account member = insertAccount();
+        Date start = KJ_Tool_TestDataFactory.DEFAULT_DATE;
+        Membership__c clearsAccount = membershipWithDates(member.Id, start, null);
+        Membership__c backward      = membershipWithDates(member.Id, start, null);
+        Membership__c oneYear       = membershipWithDates(member.Id, start, null);
+        Membership__c chosen        = membershipWithDates(member.Id, start, start.addMonths(18));
+        insert new List<Membership__c>{ clearsAccount, backward, oneYear, chosen };
+
+        Test.startTest();
+        List<Database.SaveResult> results = Database.update(new List<Membership__c>{
+            new Membership__c(Id = clearsAccount.Id, Member_Account__c = null),
+            new Membership__c(Id = backward.Id, Membership_Expiration_Date__c = start.addDays(-1)),
+            new Membership__c(Id = oneYear.Id, Membership_Start_Date__c = start.addMonths(2)),
+            new Membership__c(Id = chosen.Id, Membership_Start_Date__c = start.addMonths(2))
+        }, false);
+        Test.stopTest();
+
+        Assert.isFalse(results[0].isSuccess(), 'Clearing the Account should be blocked');
+        Assert.isFalse(results[1].isSuccess(), 'Moving the expiration before the start should be blocked');
+        Map<Id, Membership__c> found = requery(new List<Membership__c>{ oneYear, chosen });
+        Assert.areEqual(start.addMonths(14), found.get(oneYear.Id).Membership_Expiration_Date__c, 'A one year expiration should follow the start');
+        Assert.areEqual(start.addMonths(18), found.get(chosen.Id).Membership_Expiration_Date__c,  'A chosen expiration should stay put');
     }
 
 
