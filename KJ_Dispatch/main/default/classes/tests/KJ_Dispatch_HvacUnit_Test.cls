@@ -9,7 +9,8 @@
 *   Index:
 *       Helpers
 *       Routing                     receive() entry point
-*       Insert                      membership / property owner validation
+*       Insert                      validation, unit type, origin fields
+*       Update                      validation
 *       Bulk                        200-record trigger batch
 */
 @isTest
@@ -127,16 +128,109 @@ public with sharing class KJ_Dispatch_HvacUnit_Test {
     }
 
 
+    // One partial-success insert: no Property, a future birthdate, and a Membership that's already on another
+    // unit (saved or in the same batch) are each blocked.
+    @isTest
+    static void insert_Validation_MixedPath(){
+        Account owner = insertAccount();
+        Customer_Property__c property = insertProperty(owner.Id);
+        Membership__c taken = insertMembership(owner.Id);
+        Membership__c open  = insertMembership(owner.Id);
+        insert KJ_Tool_TestDataFactory.createTest_HVAC_Unit(taken.Id, property.Id);
+
+        HVAC_Unit__c noProperty   = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(null, null);
+        HVAC_Unit__c notBuiltYet  = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(null, property.Id);
+        notBuiltYet.Unit_Birthdate__c = System.today().addDays(1);
+        HVAC_Unit__c takenSaved   = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(taken.Id, property.Id);
+        HVAC_Unit__c firstInBatch = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(open.Id, property.Id);
+        HVAC_Unit__c sameInBatch  = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(open.Id, property.Id);
+
+        Test.startTest();
+        List<Database.SaveResult> results = Database.insert(
+            new List<HVAC_Unit__c>{ noProperty, notBuiltYet, takenSaved, firstInBatch, sameInBatch },
+            false
+        );
+        Test.stopTest();
+
+        String shared = 'This Membership already covers another HVAC Unit. Each unit needs its own.';
+        Assert.isFalse(results[0].isSuccess(), 'A unit with no Property should be blocked');
+        Assert.areEqual('No Customer Property. Customer Property required.', results[0].getErrors()[0].getMessage(), 'The error should name the missing Property');
+        Assert.isFalse(results[1].isSuccess(), 'A birthdate in the future should be blocked');
+        Assert.areEqual('Unit birthdate is in the future.', results[1].getErrors()[0].getMessage(), 'The error should name the birthdate');
+        Assert.isFalse(results[2].isSuccess(), 'A Membership already on a saved unit should be blocked');
+        Assert.areEqual(shared, results[2].getErrors()[0].getMessage(), 'The error should explain one Membership per unit');
+        Assert.isTrue(results[3].isSuccess(), 'The first unit in a batch should get the Membership');
+        Assert.isFalse(results[4].isSuccess(), 'The second unit in a batch should not share it');
+    }
+
+    // A blank unit type is read from the components. A condenser alone is ambiguous, so it stays blank.
+    @isTest
+    static void insert_UnitType_HappyPath(){
+        Customer_Property__c property = insertProperty(insertAccount().Id);
+        HVAC_Unit__c packaged  = new HVAC_Unit__c(Customer_Property__c = property.Id, Package_Unit_Model_Number__c = 'PK1');
+        HVAC_Unit__c split     = new HVAC_Unit__c(Customer_Property__c = property.Id, Condenser_Model_Number__c = 'C1', Furnace_Serial_Number__c = 'F1');
+        HVAC_Unit__c condenser = new HVAC_Unit__c(Customer_Property__c = property.Id, Condenser_Model_Number__c = 'C1');
+        HVAC_Unit__c provided  = new HVAC_Unit__c(Customer_Property__c = property.Id, Package_Unit_Model_Number__c = 'PK1', Unit_Type__c = 'Mini Split');
+
+        Test.startTest();
+        insert new List<HVAC_Unit__c>{ packaged, split, condenser, provided };
+        Test.stopTest();
+
+        Map<Id, HVAC_Unit__c> found = new Map<Id, HVAC_Unit__c>([SELECT Unit_Type__c FROM HVAC_Unit__c WHERE Customer_Property__c = :property.Id]);
+        Assert.areEqual('Package Unit', found.get(packaged.Id).Unit_Type__c, 'Package unit numbers should mean a Package Unit');
+        Assert.areEqual('Split System', found.get(split.Id).Unit_Type__c,    'A condenser with a furnace should mean a Split System');
+        Assert.isNull(found.get(condenser.Id).Unit_Type__c,                  'A condenser alone should leave the type blank');
+        Assert.areEqual('Mini Split',   found.get(provided.Id).Unit_Type__c, 'A provided type should be kept');
+    }
+
+
+    //*-- Update ----------------------------------------------------------------------------------
+    // One partial-success update: clearing the Property and switching to a taken or mismatched Membership are
+    // blocked. An edit that leaves them alone goes through.
+    @isTest
+    static void update_Validation_MixedPath(){
+        Account owner    = KJ_Tool_TestDataFactory.createTestAccount();
+        Account stranger = KJ_Tool_TestDataFactory.createTestAccount();
+        insert new List<Account>{ owner, stranger };
+        Customer_Property__c property = insertProperty(owner.Id);
+        Membership__c taken    = insertMembership(owner.Id);
+        Membership__c mismatch = insertMembership(stranger.Id);
+        HVAC_Unit__c covered        = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(taken.Id, property.Id);
+        HVAC_Unit__c clearsProperty = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(null, property.Id);
+        HVAC_Unit__c takesTaken     = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(null, property.Id);
+        HVAC_Unit__c takesMismatch  = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(null, property.Id);
+        insert new List<HVAC_Unit__c>{ covered, clearsProperty, takesTaken, takesMismatch };
+
+        Test.startTest();
+        List<Database.SaveResult> results = Database.update(new List<HVAC_Unit__c>{
+            new HVAC_Unit__c(Id = covered.Id, Unit_Notes__c = 'Membership untouched.'),
+            new HVAC_Unit__c(Id = clearsProperty.Id, Customer_Property__c = null),
+            new HVAC_Unit__c(Id = takesTaken.Id, Membership__c = taken.Id),
+            new HVAC_Unit__c(Id = takesMismatch.Id, Membership__c = mismatch.Id)
+        }, false);
+        Test.stopTest();
+
+        Assert.isTrue(results[0].isSuccess(), 'An edit that leaves the Membership alone should save');
+        Assert.isFalse(results[1].isSuccess(), 'Clearing the Property should be blocked');
+        Assert.isFalse(results[2].isSuccess(), 'Switching to a Membership on another unit should be blocked');
+        Assert.isFalse(results[3].isSuccess(), 'Switching to another Account\'s Membership should be blocked');
+    }
+
+
     //*-- Bulk ------------------------------------------------------------------------------------
     // A full 200-record trigger batch through insert, update, delete and undelete stays inside governor limits.
     @isTest
     static void hvacUnitTrigger_BulkBatch_HappyPath(){
         Account owner = insertAccount();
         Customer_Property__c property = insertProperty(owner.Id);
-        Membership__c membership = insertMembership(owner.Id);
+        List<Membership__c> memberships = new List<Membership__c>();
+        for(Integer i = 0; i < 200; i++){
+            memberships.add(KJ_Tool_TestDataFactory.createTestMembership(owner.Id));
+        }
+        insert memberships;
         List<HVAC_Unit__c> records = new List<HVAC_Unit__c>();
         for(Integer i = 0; i < 200; i++){
-            records.add(KJ_Tool_TestDataFactory.createTest_HVAC_Unit(membership.Id, property.Id));
+            records.add(KJ_Tool_TestDataFactory.createTest_HVAC_Unit(memberships[i].Id, property.Id));
         }
 
         Test.startTest();
