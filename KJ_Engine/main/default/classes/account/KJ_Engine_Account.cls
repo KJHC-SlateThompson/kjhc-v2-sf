@@ -70,7 +70,7 @@ public with sharing class KJ_Engine_Account {
         KJ_Tool_TriggerContext ctx = pkg.triggerContext;
 
         for(Account record : (List<Account>) ctx.oldList){
-            blockDelete(record);
+            blockDelete(record, pkg);
         }
     }
     public static void onAfterUndelete(KJ_Tool_Package pkg){}
@@ -114,7 +114,7 @@ public with sharing class KJ_Engine_Account {
         }
     }
     // 5.5 Default the Branch Territory from the service state
-    public static void fillBranchTerritory(Account record){
+    private static void fillBranchTerritory(Account record){
         if(record.Branch_Territory__c == null){
             switch on record.Service_Address__StateCode__s {
                 when 'AR'{ record.Branch_Territory__c = 'NWA'; }
@@ -129,12 +129,12 @@ public with sharing class KJ_Engine_Account {
         }
     }
     // 5.7 Archive an Account that lost a FieldPulse merge
-    public static void archiveMergedAccount(Account record){
+    private static void archiveMergedAccount(Account record){
         if(String.isNotBlank(record.Merged_Customer_Id__c)){
             record.Archived__c = true;
         }
     }
-    public static void archiveMergedAccount(Account record, Account oldRecord){
+    private static void archiveMergedAccount(Account record, Account oldRecord){
         if(String.isNotBlank(record.Merged_Customer_Id__c) && record.Merged_Customer_Id__c != oldRecord.Merged_Customer_Id__c){
             record.Archived__c = true;
         }
@@ -161,36 +161,40 @@ public with sharing class KJ_Engine_Account {
         }
     }
     // 5.9 Block deletes of Accounts that still have related records, except merge losers (MasterRecordId set)
-    private static void blockDelete(Account record){
+    private static void blockDelete(Account record, KJ_Tool_Package pkg){
         if(accountsWithRelatedRecords.remove(record.Id) && record.MasterRecordId == null){
-            record.addError(RELATED_RECORDS_ERROR);
+            pkg.result.addException(KJ_Tool_Exception.high(
+                KJ_Tool_Exception.Code.VALIDATION_ERROR,
+                RELATED_RECORDS_ERROR,
+                record
+            ));
         }
     }
     // 5.10 Archive Accounts on request
     public static KJ_Tool_Package archive(KJ_Tool_Package pkg){
-        List<KJ_Model_Account> accounts = new List<KJ_Model_Account>();
+        List<Account> toUpdate = new List<Account>();
 
         for(KJ_Tool_DataEntry entry : pkg.dataBundle.entries){
-            if (!(entry.value instanceof KJ_Model_Account)){
-
+            if(!(entry.value instanceof KJ_Model_Account)){
+                pkg.result.addException(KJ_Tool_Exception.high(
+                    KJ_Tool_Exception.Code.MISSING_DATA,
+                    'archive received an entry that is not an Account.'
+                ));
+                continue;
             }
-            accounts.add((KJ_Model_Account) entry.value);
+            // Only Archived__c is written, so the model can't overwrite anything else on the Account
+            KJ_Model_Account account = ((KJ_Model_Account) entry.value).setArchived(true);
+            toUpdate.add(new Account(Id = account.recordId, Archived__c = account.archived));
         }
 
-        if (accounts.isEmpty()) {
-            KJ_Tool_Exception newException = KJ_Tool_Exception.high(
+        if(toUpdate.isEmpty()){
+            pkg.result.addException(KJ_Tool_Exception.high(
                 KJ_Tool_Exception.Code.MISSING_DATA,
                 'archive received no Account entries.'
-            );
-            pkg.result.addException(newException);
+            ));
             return pkg;
         }
 
-        List<Account> toUpdate = new List<Account>();
-        for(KJ_Model_Account account : accounts){
-            account.setArchived(True);
-            toUpdate.add(account.toRecord());
-        }
         update toUpdate;
 
         return pkg;

@@ -1,7 +1,7 @@
 # KJ_Engine_Account
 
-Author/Owner: Slate Thompson  
-Last verified: 2026-12-08  
+Author: Slate Thompson  
+Last verified: 2026-12-22  
 Location: `KJ_Engine/main/default/classes/account/KJ_Engine_Account.cls`  
 
 ---
@@ -108,6 +108,8 @@ Every input reaches the engine as a `KJ_Tool_Package` from `KJ_Dispatch_Account`
 
 ### Outputs
 
+Other engines write to the Account too: Contact sets the primary contact, and Job sets the Last Service Date and Account Status.
+
 | Output | Notes |
 |---|---|
 | Account changes | Set before save where possible. After-save changes cost one update per batch. They reach FieldPulse through the Salesforce → FieldPulse sync, except on archived Accounts. |
@@ -118,8 +120,8 @@ Every input reaches the engine as a `KJ_Tool_Package` from `KJ_Dispatch_Account`
 
 | Case | Level · code | Operation |
 |---|---|---|
-| Delete of an Account with related records | `addError` | 5.9 |
-| `archive` received no Accounts | HIGH · `MISSING_DATA` | 5.10 |
+| Delete of an Account with related records | HIGH · `VALIDATION_ERROR` | 5.9 |
+| `archive` received a non-Account entry, or no Accounts | HIGH · `MISSING_DATA` | 5.10 |
 
 ---
 
@@ -179,10 +181,10 @@ Customer Properties don't need checking. Their lookup is Restrict, so Salesforce
 ### 5.9 Block deletes of Accounts that still have related records
 Method: private static void KJ_Engine_Account.blockDelete()
 
-Deleting an Account with history would orphan it, so the delete is refused and the user is told to archive instead. After delete, blocks each Account flagged by 5.8, unless `MasterRecordId` is set. That's a Salesforce merge, and the children have already moved to the master. The block waits for after delete because Salesforce only sets `MasterRecordId` there.
+Deleting an Account with history would orphan it, so the delete is refused and the user is told to archive instead. After delete, reports each Account flagged by 5.8 on `pkg.result`, unless `MasterRecordId` is set. That's a Salesforce merge, and the children have already moved to the master. The block waits for after delete because Salesforce only sets `MasterRecordId` there.
 
 ### 5.10 Archive Accounts on request
-`archive(pkg)`, called through `KJ_Dispatch_Account.archive(pkg)`. Sets `Archived__c` to true on every Account in the data bundle and updates them in one DML. An empty bundle gets a HIGH `MISSING_DATA`. Any exception becomes a FATAL `OPERATION_ERROR` in the controller.
+`archive(pkg)`, called through `KJ_Dispatch_Account.archive(pkg)`. Sets `Archived__c` to true on every Account in the data bundle and updates them in one DML. Only `Archived__c` is written, so the model can't overwrite anything else on the Account. A non-Account entry gets a HIGH `MISSING_DATA` and is skipped. With no Account entries, it adds a HIGH `MISSING_DATA` and does nothing. Any exception becomes a FATAL `OPERATION_ERROR` in the controller.
 
 ---
 
@@ -207,12 +209,10 @@ sf apex run test --class-names KJ_Dispatch_Account_Test --result-format human --
 
 ## 7. Status and gaps
 
-**Status.** Deployed to dev and prod on 2026-12-08, 88 of 88 local tests passing.
+**Status.** Deployed to dev on 2026-12-22, 113 of 113 local tests passing. Validated against prod the same day with the same result, but not deployed there yet.
 
 **Gaps.** Known differences between how the engine works and how it should. Each is a candidate for the next change cycle.
 - A FieldPulse merge doesn't move the losing Account's related records. Moving them needs the `FieldPulse-Sync` user to have access to Contact, Customer Property, Job, Membership and Project, which it doesn't.
-- 5.9 calls `addError` directly instead of adding to `pkg.result`.
-- 5.10's `instanceof` check has an empty body. An entry that isn't an Account throws on the cast and surfaces as FATAL `OPERATION_ERROR`.
 - 5.2 writes `KJHC Salesforce V2`, which `KJ_Model_Picklist.mapToRecordOrigin` maps to `UNKNOWN`.
 - 5.4 and 5.5 run on insert only.
 - After undelete does nothing. Undelete handling is planned with the Salesforce operations phase.

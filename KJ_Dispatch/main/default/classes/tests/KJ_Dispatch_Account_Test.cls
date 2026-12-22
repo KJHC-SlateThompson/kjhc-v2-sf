@@ -263,7 +263,7 @@ public with sharing class KJ_Dispatch_Account_Test {
         Assert.areEqual(KJ_Tool_Exception.Code.INVALID_CONTEXT, nullPkg.result.exceptions[0].code, 'A null package should report INVALID_CONTEXT');
         Assert.areEqual(KJ_Tool_Exception.Code.MISSING_DATA, emptyPkg.result.exceptions[0].code, 'An empty bundle should report MISSING_DATA');
         Assert.isFalse(wrongTypePkg.result.isSuccess, 'A non-Account entry should fail');
-        Assert.areEqual(KJ_Tool_Exception.Code.OPERATION_ERROR, wrongTypePkg.result.exceptions[0].code, 'A non-Account entry should be caught by the controller as OPERATION_ERROR');
+        Assert.areEqual(KJ_Tool_Exception.Code.MISSING_DATA, wrongTypePkg.result.exceptions[0].code, 'A non-Account entry should report MISSING_DATA');
 
         Assert.isTrue(pkg.result.isSuccess, 'Archiving a real Account should succeed');
         Account found = requery(new List<Account>{ record }).get(record.Id);
