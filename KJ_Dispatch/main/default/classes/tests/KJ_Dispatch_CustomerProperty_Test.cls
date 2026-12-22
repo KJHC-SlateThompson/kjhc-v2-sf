@@ -9,7 +9,9 @@
 *   Index:
 *       Helpers
 *       Routing                     receive() entry point
-*       Insert                      blanks filled, provided values kept
+*       Insert                      blanks filled, provided values kept, address validation
+*       Update                      address validation, name follows the street, units on a change of owner
+*       Delete                      related record guard
 *       Bulk                        200-record trigger batch
 */
 @isTest
@@ -38,6 +40,13 @@ public with sharing class KJ_Dispatch_CustomerProperty_Test {
         record.Property_Address__StateCode__s   = null;
         record.Property_Address__PostalCode__s  = null;
         record.Property_Address__CountryCode__s = null;
+        return record;
+    }
+
+    private static Customer_Property__c propertyAt(Id ownerAccountId, String street){
+        Customer_Property__c record = blankProperty(ownerAccountId);
+        record.Property_Address__Street__s     = street;
+        record.Property_Address__PostalCode__s = KJ_Tool_TestDataFactory.DEFAULT_POSTAL_CODE;
         return record;
     }
 
@@ -135,6 +144,121 @@ public with sharing class KJ_Dispatch_CustomerProperty_Test {
     }
 
 
+    // One partial-success insert: no street anywhere is blocked, and so is a second Property at an address the
+    // owner already has, whether it's saved or in the same batch.
+    @isTest
+    static void insert_AddressValidation_MixedPath(){
+        Account owner     = KJ_Tool_TestDataFactory.createTestAccount();
+        Account noAddress = KJ_Tool_TestDataFactory.createTestAccount();
+        noAddress.Service_Address__Street__s = null;
+        insert new List<Account>{ owner, noAddress };
+        insert propertyAt(owner.Id, '1 Taken St');
+
+        Customer_Property__c noStreet     = blankProperty(noAddress.Id);
+        Customer_Property__c savedAlready = propertyAt(owner.Id, ' 1  TAKEN st');
+        Customer_Property__c firstInBatch = propertyAt(owner.Id, '2 New St');
+        Customer_Property__c sameInBatch  = propertyAt(owner.Id, '2 New St');
+        Customer_Property__c otherOwner   = propertyAt(noAddress.Id, '1 Taken St');
+
+        Test.startTest();
+        List<Database.SaveResult> results = Database.insert(
+            new List<Customer_Property__c>{ noStreet, savedAlready, firstInBatch, sameInBatch, otherOwner },
+            false
+        );
+        Test.stopTest();
+
+        Assert.isFalse(results[0].isSuccess(), 'A Property with no street and none to copy should be blocked');
+        Assert.areEqual('No street address. Customer Property requires one, and the owner Account has none to copy.', results[0].getErrors()[0].getMessage(), 'The error should name the missing street');
+        Assert.isFalse(results[1].isSuccess(), 'An address the owner already has should be blocked, whatever the case or spacing');
+        Assert.areEqual('This Account already has a Customer Property at this address.', results[1].getErrors()[0].getMessage(), 'The error should explain the duplicate');
+        Assert.isTrue(results[2].isSuccess(), 'The first of two matching Properties in a batch should insert');
+        Assert.isFalse(results[3].isSuccess(), 'The second of two matching Properties in a batch should be blocked');
+        Assert.isTrue(results[4].isSuccess(), 'The same address under another owner should insert');
+    }
+
+
+    //*-- Update ----------------------------------------------------------------------------------
+    // One partial-success update: clearing the street and moving onto a taken address are blocked. A name
+    // that was the street follows it; a name someone typed doesn't.
+    @isTest
+    static void update_AddressChanges_MixedPath(){
+        Account owner = insertOwnerAccount();
+        Customer_Property__c cleared   = propertyAt(owner.Id, '1 First St');
+        Customer_Property__c collides  = propertyAt(owner.Id, '2 Second St');
+        Customer_Property__c renamed   = propertyAt(owner.Id, '3 Third St');
+        Customer_Property__c ownName   = propertyAt(owner.Id, '4 Fourth St');
+        ownName.Name = 'Lake House';
+        Customer_Property__c notesOnly = propertyAt(owner.Id, '5 Fifth St');
+        insert new List<Customer_Property__c>{ cleared, collides, renamed, ownName, notesOnly };
+
+        Test.startTest();
+        List<Database.SaveResult> results = Database.update(new List<Customer_Property__c>{
+            new Customer_Property__c(Id = cleared.Id,   Property_Address__Street__s = null),
+            new Customer_Property__c(Id = collides.Id,  Property_Address__Street__s = '1 First St'),
+            new Customer_Property__c(Id = renamed.Id,   Property_Address__Street__s = '33 Third St'),
+            new Customer_Property__c(Id = ownName.Id,   Property_Address__Street__s = '44 Fourth St'),
+            new Customer_Property__c(Id = notesOnly.Id, Property_Notes__c = 'Address untouched.')
+        }, false);
+        Test.stopTest();
+
+        Assert.isFalse(results[0].isSuccess(), 'Clearing the street should be blocked');
+        Assert.isFalse(results[1].isSuccess(), 'Moving onto an address the owner already has should be blocked');
+        Assert.isTrue(results[2].isSuccess(), 'A new street should save');
+        Assert.isTrue(results[4].isSuccess(), 'An edit that leaves the address alone should save');
+        Assert.areEqual('33 Third St', requery(renamed.Id).Name, 'A name that was the street should follow it');
+        Assert.areEqual('Lake House',  requery(ownName.Id).Name, 'A name someone typed should be kept');
+    }
+
+    // When a Property changes hands, its units drop the old owner's Membership. Units elsewhere keep theirs.
+    @isTest
+    static void update_NewOwnerClearsUnitMemberships_HappyPath(){
+        Account seller = KJ_Tool_TestDataFactory.createTestAccount();
+        Account buyer  = KJ_Tool_TestDataFactory.createTestAccount();
+        insert new List<Account>{ seller, buyer };
+        Customer_Property__c sold = propertyAt(seller.Id, '1 Sold St');
+        Customer_Property__c kept = propertyAt(seller.Id, '2 Kept St');
+        insert new List<Customer_Property__c>{ sold, kept };
+        Membership__c soldMembership = KJ_Tool_TestDataFactory.createTestMembership(seller.Id);
+        Membership__c keptMembership = KJ_Tool_TestDataFactory.createTestMembership(seller.Id);
+        insert new List<Membership__c>{ soldMembership, keptMembership };
+        HVAC_Unit__c soldUnit = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(soldMembership.Id, sold.Id);
+        HVAC_Unit__c keptUnit = KJ_Tool_TestDataFactory.createTest_HVAC_Unit(keptMembership.Id, kept.Id);
+        insert new List<HVAC_Unit__c>{ soldUnit, keptUnit };
+
+        Test.startTest();
+        update new Customer_Property__c(Id = sold.Id, Property_Owner_Account__c = buyer.Id);
+        Test.stopTest();
+
+        Assert.isNull([SELECT Membership__c FROM HVAC_Unit__c WHERE Id = :soldUnit.Id].Membership__c, 'A unit at the sold Property should drop the seller\'s Membership');
+        Assert.areEqual(keptMembership.Id, [SELECT Membership__c FROM HVAC_Unit__c WHERE Id = :keptUnit.Id].Membership__c, 'A unit at another Property should keep its Membership');
+    }
+
+
+    //*-- Delete ----------------------------------------------------------------------------------
+    // One partial-success delete: a Property with a unit or a Project is blocked, an empty one goes through.
+    @isTest
+    static void delete_RelatedRecordGuard_MixedPath(){
+        Account owner = insertOwnerAccount();
+        Customer_Property__c withUnit    = propertyAt(owner.Id, '1 Unit St');
+        Customer_Property__c withProject = propertyAt(owner.Id, '2 Project St');
+        Customer_Property__c empty       = propertyAt(owner.Id, '3 Empty St');
+        List<Customer_Property__c> records = new List<Customer_Property__c>{ withUnit, withProject, empty };
+        insert records;
+        insert KJ_Tool_TestDataFactory.createTest_HVAC_Unit(null, withUnit.Id);
+        insert KJ_Tool_TestDataFactory.createTestProject(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, owner.Id, null, null, withProject.Id);
+
+        Test.startTest();
+        List<Database.DeleteResult> results = Database.delete(records, false);
+        Test.stopTest();
+
+        String expected = 'This Customer Property has HVAC Units or Projects. Move them to another Customer Property before deleting it.';
+        Assert.isFalse(results[0].isSuccess(), 'A Property with an HVAC Unit should not be deletable');
+        Assert.areEqual(expected, results[0].getErrors()[0].getMessage(), 'The blocked delete should say what to move');
+        Assert.isFalse(results[1].isSuccess(), 'A Property with a Project should not be deletable');
+        Assert.isTrue(results[2].isSuccess(), 'A Property with nothing on it should delete');
+    }
+
+
     //*-- Bulk ------------------------------------------------------------------------------------
     // A full 200-record trigger batch through insert, update, delete and undelete stays inside governor limits.
     @isTest
@@ -142,7 +266,9 @@ public with sharing class KJ_Dispatch_CustomerProperty_Test {
         Account owner = insertOwnerAccount();
         List<Customer_Property__c> records = new List<Customer_Property__c>();
         for(Integer i = 0; i < 200; i++){
-            records.add(blankProperty(owner.Id));
+            Customer_Property__c record = blankProperty(owner.Id);
+            record.Property_Address__Street__s = i + ' Bulk St';
+            records.add(record);
         }
 
         Test.startTest();
