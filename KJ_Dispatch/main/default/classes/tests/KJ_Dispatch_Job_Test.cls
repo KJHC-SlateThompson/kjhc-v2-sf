@@ -10,7 +10,9 @@
 *       Helpers
 *       Routing                     receive() entry point
 *       Insert                      blanks filled from Project then Account, provided values kept, validation
-*       Last Service Date           Account stamped on insert and update
+*       Update                      validation, status stamps
+*       Last Service Date           Account stamped on insert and update, looked up again when a Job stops counting
+*       Roll Up                     Account and Project status, follow-up Jobs
 *       Bulk                        200-record trigger batch
 */
 @isTest
@@ -63,6 +65,14 @@ public with sharing class KJ_Dispatch_Job_Test {
             FROM Job__c
             WHERE Id IN :records
         ]);
+    }
+
+    private static Job__c stamps(Id jobId){
+        return [SELECT Job_Status__c, Travel_Start__c, Travel_End__c, Actual_Start__c, Actual_End__c FROM Job__c WHERE Id = :jobId];
+    }
+
+    private static String projectStatus(Id projectId){
+        return [SELECT Project_Status__c FROM Project__c WHERE Id = :projectId].Project_Status__c;
     }
 
     private static Date lastServiceDate(Id accountId){
@@ -177,9 +187,15 @@ public with sharing class KJ_Dispatch_Job_Test {
         Customer_Property__c property = insertProperty(parent.Id);
         Project__c project = insertProject(parent.Id, property.Id);
 
-        Job__c noAccount  = blankJob(null,      project.Id, property.Id);
+        // With two Properties on the Account and none on the Project, there's nothing to fill a blank one from
+        Customer_Property__c secondProperty = KJ_Tool_TestDataFactory.createTestCustomerProperty(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, parent.Id);
+        secondProperty.Property_Address__Street__s = '456 Second St';
+        insert secondProperty;
+        Project__c noPropertyProject = insertProject(parent.Id, null);
+
+        Job__c noAccount  = blankJob(null,      null,       property.Id);
         Job__c noProject  = blankJob(parent.Id, null,       property.Id);
-        Job__c noProperty = blankJob(parent.Id, project.Id, null);
+        Job__c noProperty = blankJob(parent.Id, noPropertyProject.Id, null);
         Job__c badSchedule = blankJob(parent.Id, project.Id, property.Id);
         badSchedule.Scheduled_End__c = badSchedule.Scheduled_Start__c;
         Job__c badActual = blankJob(parent.Id, project.Id, property.Id);
@@ -208,6 +224,103 @@ public with sharing class KJ_Dispatch_Job_Test {
             Assert.areEqual(expectedErrors[i], results[i].getErrors()[0].getMessage(), 'Record ' + i + ' should report its own validation error');
         }
         Assert.isTrue(results[6].isSuccess(), 'A Job with every parent and valid time windows should insert');
+    }
+
+
+    // A Job with only a Project gets everything else from it. A call back is a follow-up, and a maintenance Job at
+    // a Property with a unit on a current Membership is a Kinty Club Appointment.
+    @isTest
+    static void insert_FillsFromProjectOnly_HappyPath(){
+        Account parent = insertAccountWithPrimaryContact();
+        Customer_Property__c property = insertProperty(parent.Id);
+        Project__c project = insertProject(parent.Id, property.Id);
+        Membership__c membership = KJ_Tool_TestDataFactory.createTestMembership(parent.Id);
+        membership.Membership_Start_Date__c      = System.today();
+        membership.Membership_Expiration_Date__c = System.today().addYears(1);
+        insert membership;
+        insert KJ_Tool_TestDataFactory.createTest_HVAC_Unit(membership.Id, property.Id);
+
+        Job__c repair      = new Job__c(Parent_Project__c = project.Id, Job_Status__c = 'Needs Scheduling', Call_Back_Appointment__c = true);
+        Job__c maintenance = new Job__c(Parent_Project__c = project.Id, Job_Status__c = 'Needs Scheduling', Service_Type__c = 'Maintenance', Scheduled_Start__c = System.now().addDays(1));
+
+        Test.startTest();
+        insert new List<Job__c>{ repair, maintenance };
+        Test.stopTest();
+
+        Map<Id, Job__c> found = new Map<Id, Job__c>([
+            SELECT Parent_Account__c, Customer_Property__c, Priority_Level__c, Office_Notes__c, Field_Notes__c,
+                Job_Status__c, Follow_up_Visit__c, Kinty_Club_Appointment__c
+            FROM Job__c
+        ]);
+        Job__c foundRepair      = found.get(repair.Id);
+        Job__c foundMaintenance = found.get(maintenance.Id);
+        Assert.areEqual(parent.Id,   foundRepair.Parent_Account__c,    'A blank Account should fill from the Project');
+        Assert.areEqual(property.Id, foundRepair.Customer_Property__c, 'A blank Property should fill from the Project');
+        Assert.areEqual('Medium',    foundRepair.Priority_Level__c,    'A blank priority should fill from the Project');
+        Assert.areEqual(project.Job_Notes__c, foundRepair.Office_Notes__c, 'Blank Office Notes should fill from the Project Job Notes');
+        Assert.areEqual(project.Job_Notes__c, foundRepair.Field_Notes__c,  'Blank Field Notes should fill from the Project Job Notes');
+        Assert.areEqual('Needs Scheduling', foundRepair.Job_Status__c, 'A Job with no scheduled start should stay in Needs Scheduling');
+        Assert.isTrue(foundRepair.Follow_up_Visit__c, 'A call back should be flagged as a follow-up visit');
+        Assert.isFalse(foundRepair.Kinty_Club_Appointment__c, 'Only maintenance Jobs should be flagged as Kinty Club');
+        Assert.areEqual('Scheduled', foundMaintenance.Job_Status__c, 'A Job with a scheduled start should be Scheduled');
+        Assert.isTrue(foundMaintenance.Kinty_Club_Appointment__c, 'Maintenance at a Property with a current Membership should be flagged as Kinty Club');
+    }
+
+
+    //*-- Update ----------------------------------------------------------------------------------
+    // One partial-success update: clearing a parent and backward times are blocked, an ordinary edit goes through.
+    @isTest
+    static void update_Validation_MixedPath(){
+        Account parent = insertAccountWithPrimaryContact();
+        Customer_Property__c property = insertProperty(parent.Id);
+        Project__c project = insertProject(parent.Id, property.Id);
+        Job__c cleared   = blankJob(parent.Id, project.Id, property.Id);
+        Job__c backward  = blankJob(parent.Id, project.Id, property.Id);
+        Job__c notesOnly = blankJob(parent.Id, project.Id, property.Id);
+        insert new List<Job__c>{ cleared, backward, notesOnly };
+
+        Test.startTest();
+        List<Database.SaveResult> results = Database.update(new List<Job__c>{
+            new Job__c(Id = cleared.Id, Customer_Property__c = null),
+            new Job__c(Id = backward.Id, Scheduled_End__c = START.addHours(-1)),
+            new Job__c(Id = notesOnly.Id, Field_Notes__c = 'Edited.')
+        }, false);
+        Test.stopTest();
+
+        Assert.areEqual('No Customer Property. Customer Property required.', results[0].getErrors()[0].getMessage(), 'Clearing the Property should be blocked');
+        Assert.areEqual('Scheduled end is before (or the same as) scheduled start.', results[1].getErrors()[0].getMessage(), 'A backward schedule should be blocked');
+        Assert.isTrue(results[2].isSuccess(), 'An ordinary edit should save');
+    }
+
+    // A Job is stamped as it moves through its day: scheduled, on the way, in progress, completed.
+    @isTest
+    static void update_StatusStamps_HappyPath(){
+        Account parent = insertAccountWithPrimaryContact();
+        Customer_Property__c property = insertProperty(parent.Id);
+        Project__c project = insertProject(parent.Id, property.Id);
+        Job__c record = new Job__c(Parent_Project__c = project.Id, Job_Status__c = 'Needs Scheduling');
+        insert record;
+
+        Test.startTest();
+        update new Job__c(Id = record.Id, Scheduled_Start__c = System.now().addHours(1));
+        String afterScheduling = stamps(record.Id).Job_Status__c;
+        update new Job__c(Id = record.Id, Job_Status__c = 'On The Way');
+        Datetime travelStart = stamps(record.Id).Travel_Start__c;
+        update new Job__c(Id = record.Id, Travel_Start__c = System.now().addMinutes(-30));
+        update new Job__c(Id = record.Id, Job_Status__c = 'In Progress');
+        Job__c inProgress = stamps(record.Id);
+        update new Job__c(Id = record.Id, Actual_Start__c = System.now().addMinutes(-20));
+        update new Job__c(Id = record.Id, Job_Status__c = 'Completed');
+        Job__c completed = stamps(record.Id);
+        Test.stopTest();
+
+        Assert.areEqual('Scheduled', afterScheduling, 'Setting a scheduled start should move the Job to Scheduled');
+        Assert.isNotNull(travelStart, 'On The Way should stamp the travel start');
+        Assert.isNotNull(inProgress.Travel_End__c, 'In Progress should end the travel');
+        Assert.isNotNull(inProgress.Actual_Start__c, 'In Progress should stamp the actual start');
+        Assert.isNull(inProgress.Actual_End__c, 'In Progress should not stamp the actual end');
+        Assert.isNotNull(completed.Actual_End__c, 'Completed should stamp the actual end');
+        Assert.areEqual(completed.Actual_End__c.date(), lastServiceDate(parent.Id), 'The stamped end should set the Account last service date');
     }
 
 
@@ -244,6 +357,142 @@ public with sharing class KJ_Dispatch_Job_Test {
         Assert.areEqual(Date.newInstance(2026, 3, 1), afterInsert, 'The latest completed Job in the insert batch should set the date');
         Assert.areEqual(Date.newInstance(2026, 4, 1), afterUpdate, 'A Job updated to Completed with a later end should move the date');
         Assert.areEqual(Date.newInstance(2026, 4, 1), afterOlderEdit, 'Editing an older completed Job should not move the date back');
+    }
+
+
+    // The date is looked up again when the Job that set it is corrected, reopened or deleted, and comes back on
+    // undelete. A date no Job set is left alone.
+    @isTest
+    static void recalculateLastServiceDate_HappyPath(){
+        Account parent = insertAccountWithPrimaryContact();
+        Customer_Property__c property = insertProperty(parent.Id);
+        Project__c project = insertProject(parent.Id, property.Id);
+        Job__c march    = completedJob(parent.Id, project.Id, property.Id, Datetime.newInstance(2026, 3, 1, 12, 0, 0));
+        Job__c february = completedJob(parent.Id, project.Id, property.Id, Datetime.newInstance(2026, 2, 10, 12, 0, 0));
+        insert new List<Job__c>{ march, february };
+
+        Test.startTest();
+        update new Job__c(Id = march.Id, Actual_Start__c = Datetime.newInstance(2026, 2, 20, 8, 0, 0), Actual_End__c = Datetime.newInstance(2026, 2, 20, 12, 0, 0));
+        Date afterCorrection = lastServiceDate(parent.Id);
+        update new Job__c(Id = march.Id, Job_Status__c = 'Pending');
+        Date afterReopen = lastServiceDate(parent.Id);
+        delete february;
+        Date afterDelete = lastServiceDate(parent.Id);
+        undelete february;
+        Date afterUndelete = lastServiceDate(parent.Id);
+        update new Account(Id = parent.Id, Last_Service_Date__c = Date.newInstance(2026, 6, 1));
+        delete february;
+        Date afterOutsideDate = lastServiceDate(parent.Id);
+        Test.stopTest();
+
+        Assert.areEqual(Date.newInstance(2026, 2, 20), afterCorrection,  'An earlier actual end should move the date back');
+        Assert.areEqual(Date.newInstance(2026, 2, 10), afterReopen,      'Reopening the latest Job should fall back to the next one');
+        Assert.isNull(afterDelete,                                       'With no Completed Job left, the date should clear');
+        Assert.areEqual(Date.newInstance(2026, 2, 10), afterUndelete,    'Undeleting a Completed Job should bring its date back');
+        Assert.areEqual(Date.newInstance(2026, 6, 1),  afterOutsideDate, 'A date no Job set should be left alone');
+    }
+
+
+    //*-- Roll Up ---------------------------------------------------------------------------------
+    // Completing a Job makes a Lead and a Lost Account Current Customers. Editing one that was already
+    // Completed changes nothing.
+    @isTest
+    static void promoteAccounts_LeadAndLost_HappyPath(){
+        Account lead     = KJ_Tool_TestDataFactory.createTestAccount();
+        Account lost     = KJ_Tool_TestDataFactory.createTestAccount();
+        lost.Account_Status__c = 'Lost';
+        Account imported = KJ_Tool_TestDataFactory.createTestAccount();
+        List<Account> accounts = new List<Account>{ lead, lost, imported };
+        insert accounts;
+        List<Customer_Property__c> properties = new List<Customer_Property__c>();
+        for(Account parent : accounts){
+            properties.add(KJ_Tool_TestDataFactory.createTestCustomerProperty(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, parent.Id));
+        }
+        insert properties;
+        List<Project__c> projects = new List<Project__c>();
+        for(Integer i = 0; i < accounts.size(); i++){
+            projects.add(KJ_Tool_TestDataFactory.createTestProject(KJ_Tool_TestDataFactory.DEFAULT_SECTOR, accounts[i].Id, null, null, properties[i].Id));
+        }
+        insert projects;
+        Job__c leadJob     = new Job__c(Parent_Project__c = projects[0].Id, Job_Status__c = 'In Progress');
+        Job__c lostJob     = new Job__c(Parent_Project__c = projects[1].Id, Job_Status__c = 'In Progress');
+        Job__c importedJob = completedJob(imported.Id, projects[2].Id, properties[2].Id, START);
+        insert new List<Job__c>{ leadJob, lostJob, importedJob };
+
+        Test.startTest();
+        update new List<Job__c>{
+            new Job__c(Id = leadJob.Id, Job_Status__c = 'Completed'),
+            new Job__c(Id = lostJob.Id, Job_Status__c = 'Completed'),
+            new Job__c(Id = importedJob.Id, Actual_End__c = START.addHours(1))
+        };
+        Test.stopTest();
+
+        Map<Id, Account> found = new Map<Id, Account>([SELECT Account_Status__c, Customer_Since__c FROM Account WHERE Id IN :accounts]);
+        Assert.areEqual('Current Customer', found.get(lead.Id).Account_Status__c, 'A Lead with a Completed Job should become a Current Customer');
+        Assert.areEqual('Current Customer', found.get(lost.Id).Account_Status__c, 'A Lost Account with a Completed Job should become a Current Customer');
+        Assert.isNotNull(found.get(lead.Id).Customer_Since__c, 'Becoming a Current Customer should stamp Customer Since');
+        Assert.areEqual('Lead', found.get(imported.Id).Account_Status__c, 'Editing an already Completed Job should not change the Account');
+    }
+
+    // Work starting puts a waiting Project In Progress. Finishing every Job doesn't complete it, and a
+    // Project that's already closed isn't reopened.
+    @isTest
+    static void evaluateProjectStatus_FromJobs_HappyPath(){
+        Account parent = insertAccountWithPrimaryContact();
+        Customer_Property__c property = insertProperty(parent.Id);
+        Project__c waiting = insertProject(parent.Id, property.Id);
+        Project__c closed  = insertProject(parent.Id, property.Id);
+        update new Project__c(Id = closed.Id, Project_Status__c = 'Completed');
+        Job__c first     = new Job__c(Parent_Project__c = waiting.Id, Job_Status__c = 'Needs Scheduling');
+        Job__c closedJob = new Job__c(Parent_Project__c = closed.Id, Job_Status__c = 'In Progress');
+
+        Test.startTest();
+        insert new List<Job__c>{ first, closedJob };
+        String beforeWork = projectStatus(waiting.Id);
+        update new Job__c(Id = first.Id, Job_Status__c = 'In Progress');
+        String afterStart = projectStatus(waiting.Id);
+        update new Job__c(Id = first.Id, Job_Status__c = 'Completed');
+        String afterFinish = projectStatus(waiting.Id);
+        Test.stopTest();
+
+        Assert.areEqual('New',         beforeWork,  'An unscheduled Job should not start the Project');
+        Assert.areEqual('In Progress', afterStart,  'A Job In Progress should start the Project');
+        Assert.areEqual('In Progress', afterFinish, 'Finishing the Jobs should not complete the Project');
+        Assert.areEqual('Completed',   projectStatus(closed.Id), 'A closed Project should not reopen');
+    }
+
+    // Completing two Jobs with a follow-up required creates one follow-up on the Project, and completing
+    // a third adds no second one while it's open.
+    @isTest
+    static void createFollowUpJobs_OnePerProject_HappyPath(){
+        Account parent = insertAccountWithPrimaryContact();
+        Customer_Property__c property = insertProperty(parent.Id);
+        Project__c project = insertProject(parent.Id, property.Id);
+        List<Job__c> records = new List<Job__c>();
+        for(Integer i = 0; i < 3; i++){
+            records.add(new Job__c(Parent_Project__c = project.Id, Job_Status__c = 'In Progress', Follow_up_Visit_Required__c = true, Service_Type__c = 'Repair'));
+        }
+        insert records;
+
+        Test.startTest();
+        update new List<Job__c>{
+            new Job__c(Id = records[0].Id, Job_Status__c = 'Completed'),
+            new Job__c(Id = records[1].Id, Job_Status__c = 'Completed')
+        };
+        update new Job__c(Id = records[2].Id, Job_Status__c = 'Completed');
+        Test.stopTest();
+
+        List<Job__c> followUps = [
+            SELECT Parent_Account__c, Parent_Project__c, Customer_Property__c, Service_Type__c, Job_Status__c, Follow_up_Visit_Required__c
+            FROM Job__c
+            WHERE Follow_up_Visit__c = true
+        ];
+        Assert.areEqual(1, followUps.size(), 'The Project should get one open follow-up Job');
+        Assert.areEqual('Needs Scheduling', followUps[0].Job_Status__c, 'The follow-up should be ready to schedule');
+        Assert.areEqual(project.Id,  followUps[0].Parent_Project__c,    'The follow-up should stay on the Project');
+        Assert.areEqual(parent.Id,   followUps[0].Parent_Account__c,    'The follow-up should keep the Account');
+        Assert.areEqual(property.Id, followUps[0].Customer_Property__c, 'The follow-up should keep the Property');
+        Assert.isFalse(followUps[0].Follow_up_Visit_Required__c,        'The follow-up should not ask for another one');
     }
 
 
