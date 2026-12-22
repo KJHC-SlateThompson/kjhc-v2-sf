@@ -48,6 +48,6 @@ sf apex run --file KJ_Execute/scripts/apex/tests/accountPkgPipelineTest.apex --t
 ## Docs
 - `docs/README.md`: index of the repo's code docs
 - `docs/architecture.md`: domains, layers, pipelines, package, errors
-- `docs/domains/<object>.md`: classes, automations and tests for each object
+- `KJ_Engine/main/default/classes/<object>/KJ_Engine_<Object>.md`: automations, boundaries and tests for each object
 - `C:\Users\slate\dev\work\Projects\kjhc-docs`: platform-level and cross-system docs (data model, integrations, decisions, glossary)
 - Docs rules: don't invent rationale (`TODO(slate): <question>`), mark anything unconfirmed `UNVERIFIED`, cite file paths, no secret values. `.forceignore` excludes `**/docs/**` and `**/*.md` from deploys.

@@ -1,8 +1,8 @@
 # Conventions
-Owner: Slate Thompson
+Author: Slate Thompson
 Status: stable
-Last verified: 2026-10-30
-Verified against: kjhc-v2-sf@master ad92d8b
+Last verified: 2026-12-22
+Verified against: kjhc-v2-sf@feature/object-engines
 
 ## Naming
 - **Classes:** `KJ_<Domain>_<Name>`, where Domain is one of Tool, Model, Dispatch, Engine, Integrate, UI or Execute. Object classes use the object's name with no underscores and no `__c`: `KJ_Engine_CustomerProperty`, `KJ_Dispatch_HvacUnit`.
@@ -82,6 +82,13 @@ if(status == KJ_Model_Picklist.AccountStatus.CURRENT_CUSTOMER){ ... }
   pkg.result.addException(KJ_Tool_Exception.high(KJ_Tool_Exception.Code.VALIDATION_ERROR, 'No Parent Account. Parent Account required.', record));
   continue;
   ```
+- One method per automation, named for what it does, with a numbered comment that matches the engine's doc:
+  ```apex
+  // 5.2 Default the start date to today
+  private static void fillStartDate(Membership__c record){
+  ```
+  Fills start with `fill`, checks with `is` or `has`, status dates with `stamp`.
+- Checks shared by insert and update take `oldRecord`, which is null on insert, and read it with `?.`.
 - Fill-if-blank: a default is only written when the field is null or blank.
 - Parent reads use `?.`, e.g. `parentAccount?.Account_Sector__c`.
 - See [architecture.md](architecture.md) for the query and DML shape.

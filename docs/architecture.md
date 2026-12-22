@@ -1,8 +1,8 @@
 # Architecture
-Owner: Slate Thompson
+Author: Slate Thompson
 Status: stable
-Last verified: 2026-10-30
-Verified against: kjhc-v2-sf@master ad92d8b
+Last verified: 2026-12-22
+Verified against: kjhc-v2-sf@feature/object-engines
 
 The KJ_ framework: its domains, its layers, and how a package moves through them.
 
@@ -70,7 +70,7 @@ Source: `KJ_Dispatch/main/default/triggers/`, `KJ_Dispatch/main/default/classes/
 - `route()` adds a FATAL `INVALID_CONTEXT` exception if `pkg.triggerContext` is null.
 
 ## Called operation pipeline
-This is an operation that Apex calls directly, not a trigger. The only one built so far is Account `archive`.
+This is an operation that Apex calls directly, not a trigger. The ones built so far are Account and Contact `archive`.
 
 ```mermaid
 sequenceDiagram
@@ -80,7 +80,7 @@ sequenceDiagram
     participant DB as DML
     C->>D: archive(pkg with KJ_Model_Account entries)
     D->>E: archive(pkg)
-    E->>E: setArchived(true), toRecord()
+    E->>E: setArchived(true), Archived__c only
     E->>DB: update
     DB-->>E: Account trigger pipeline runs
     E-->>D: pkg
@@ -119,23 +119,27 @@ Not built yet. `KJ_Integrate` holds no metadata.
 |---|---|
 | `ROUTING_ERROR` | The controller's `route()` threw |
 | `INVALID_CONTEXT` | Null package, or no trigger context |
-| `MISSING_DATA` | The data bundle lacks what the engine needs (`archive` with no entries) |
+| `MISSING_DATA` | The data bundle lacks what the engine needs (`archive` with no entries, or an entry of the wrong type) |
 | `OPERATION_ERROR` | An engine operation threw (e.g. failed DML) |
-| `VALIDATION_ERROR` | Engine validation failed. Always HIGH, with the record attached. |
+| `VALIDATION_ERROR` | Engine validation failed, or a delete was blocked. Always HIGH, with the record attached. |
 | `DEFAULT_CODE`, `TEST_EXCEPTION` | Fallback, and tests |
 
 On delete, `applyErrorsToRecords` targets `oldList`. Otherwise it targets `newList`.
 
 ## Engine patterns
-The same shape is used in every `KJ_Engine_X.onBeforeInsert`:
+Each automation is its own small method. The trigger event methods (`onBeforeInsert`, `onAfterUpdate`, and so on) are pathways: they gather and query, then call those methods in order. `KJ_Engine_Account` is the template. The methods are numbered to match section 5 of the engine's doc.
+
+A pathway has the same shape in every engine:
 1. Gather parent Ids from `ctx.newList` into `Set<Id>`s.
 2. Run one query per parent object into a `Map<Id, SObject>`.
 3. Loop over the records:
-   - Validate. On failure, add a HIGH `VALIDATION_ERROR` with the record, then `continue`.
+   - Validate. Checks return true when the record is blocked: they add a HIGH `VALIDATION_ERROR` with the record, and the pathway does `continue`.
    - Fill blank fields from parents.
 4. Read parent fields with `?.`, because a parent is null when the lookup is blank.
-5. Updates to related records are collected in a `Map<Id, SObject>` and updated once (commit `877457f`). Example: `KJ_Engine_Job.markLastServiceDate`.
+5. Updates to related records are collected in a `Map<Id, SObject>` and updated once (commit `877457f`). Example: `KJ_Engine_Job.markLastServiceDates`.
 6. Compound address fields are null in before triggers, so engines read and write the component fields (`Service_Address__Street__s`, etc.).
+7. On update, a check only runs when a field it looks at changed, and a required field is only enforced when an edit clears it. Older records saved without one can still be edited.
+8. Engines run in user mode (API 67.0). A query on an object or field the user can't see fails the save. The `FieldPulse-Sync` user only sees Account and Contact, so Account and Contact saves must not query the other five objects.
 
 ## Models
 `KJ_Model_Account`, `KJ_Model_Contact` (`KJ_Model/main/default/classes/`):
@@ -149,6 +153,4 @@ The same shape is used in every `KJ_Engine_X.onBeforeInsert`:
 `KJ_Tool_Logger` (`KJ_Tool/main/default/classes/logging/`) builds a `KJ_Tool_LogEntry`, formats it with `KJ_Tool_Formatter.toString`, and writes it to `System.debug` at the mapped `LoggingLevel`. Nothing is persisted.
 
 ## Gaps
-- `TODO(slate): Should Account onBeforeDelete add exceptions to the package like the other engines, instead of calling addError directly?` (`KJ_Engine_Account.cls`)
-- Engine validations run before insert only. Updates aren't validated.
 - `KJ_Tool_Origin.SourceType.INTEGRATION` has no factory method.

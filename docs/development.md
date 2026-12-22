@@ -1,8 +1,8 @@
 # Development
-Owner: Slate Thompson
+Author: Slate Thompson
 Status: stable
-Last verified: 2026-10-30
-Verified against: kjhc-v2-sf@master ad92d8b
+Last verified: 2026-12-22
+Verified against: kjhc-v2-sf@feature/object-engines
 
 ## Environment
 - One sandbox is used for both development and testing. Its CLI alias is `kjhc-dev-org`, the project default in `.sf/config.json`.
@@ -57,6 +57,6 @@ sf apex get log --number 1 --target-org kjhc-dev-org
 ## Branching
 - **Branches:** `master` is the main branch. Work happens on `feature/<topic>` or `spike/<topic>`.
 - **Merging:** merge into `master` with `--no-ff` (history: `Merge branch 'feature/tests'`, etc.).
-- **Docs:** update the matching page in `docs/` in the same branch as the code change.
+- **Docs:** update the engine's doc (next to its class) and any matching page in `docs/` in the same branch as the code change.
 
 More commands: [cli-cheatsheet.md](cli-cheatsheet.md).
