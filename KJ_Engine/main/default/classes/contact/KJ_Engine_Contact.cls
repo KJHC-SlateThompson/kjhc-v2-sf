@@ -7,9 +7,9 @@
 *   Index:
 *       Constants                   private
 *       Member Variables            private
-*       Static Methods              public + private    (private: hasNoContactMethod, contactMethodChanged)
+*       Static Methods              public + private
 *           Triggered methods
-*           Called methods          archive
+*           Called methods          numbered to match section 5 of KJ_Engine_Contact.md
 */
 public with sharing class KJ_Engine_Contact {
 
@@ -23,6 +23,10 @@ public with sharing class KJ_Engine_Contact {
     // Contacts found with related records in before delete. The block is applied in after delete, the
     // only event where MasterRecordId is set, so merge losers (whose children move to the master) can go.
     private static Set<Id> contactsWithRelatedRecords = new Set<Id>();
+
+    // Accounts whose primary contact is being deleted, noted in before delete. The lookup is already
+    // cleared by after delete, so there's no other way to know.
+    private static Set<Id> accountsLosingPrimary = new Set<Id>();
 
     //*-- Static Methods --------------------------------------------------------------------------
     // Triggered methods
@@ -43,42 +47,13 @@ public with sharing class KJ_Engine_Contact {
         ]);
 
         for(Contact record : (List<Contact>) ctx.newList){
-            // Validation: at least one of Phone, Email or Mailing Street
-            if(hasNoContactMethod(record)){
-                pkg.result.addException(KJ_Tool_Exception.high(
-                    KJ_Tool_Exception.Code.VALIDATION_ERROR,
-                    NO_CONTACT_METHOD_ERROR,
-                    record
-                ));
-                continue;
-            }
+            if(isMissingContactMethod(record, null, pkg)){ continue; }
 
-            Account parentAccount = parentAccounts.get(record.AccountId);
-
-            // Default contact method preference if only one is available
-            if(record.Contact_Method_Preference__c == null && (record.Phone == null) != (record.Email == null)){
-                record.Contact_Method_Preference__c = record.Phone != null ? PHONE : EMAIL;
-            }
-
-            // Copy sector from the Account if blank
-            if(record.Contact_Sector__c == null && record.AccountId != null){
-                record.Contact_Sector__c = parentAccount?.Account_Sector__c;
-            }
-
-            // Record Origin
-            if(String.isBlank(record.Record_Origin__c)){
-                record.Record_Origin__c = 'KJHC Salesforce V2';
-            }
-
-            // Origin Created Date: the insert date when no origin system provided one
-            if(record.Origin_Created_Date__c == null){
-                record.Origin_Created_Date__c = System.today();
-            }
-
-            // FieldPulse merge: the Contact of a customer that lost a merge in FieldPulse is archived
-            if(String.isNotBlank(record.Merged_Customer_Id__c)){
-                record.Archived__c = true;
-            }
+            fillContactMethodPreference(record);
+            fillSector(record, parentAccounts.get(record.AccountId));
+            fillRecordOrigin(record);
+            fillOriginCreatedDate(record);
+            archiveMergedContact(record, null);
         }
     }
     public static void onBeforeUpdate(KJ_Tool_Package pkg){
@@ -87,38 +62,16 @@ public with sharing class KJ_Engine_Contact {
         for(Contact record : (List<Contact>) ctx.newList){
             Contact oldRecord = (Contact) ctx.oldMap.get(record.Id);
 
-            // Validation: an edit to the contact methods can't remove all of them. Edits that leave them
-            // alone go through, so older Contacts saved without one can still be archived or edited.
-            if(contactMethodChanged(record, oldRecord) && hasNoContactMethod(record)){
-                pkg.result.addException(KJ_Tool_Exception.high(
-                    KJ_Tool_Exception.Code.VALIDATION_ERROR,
-                    NO_CONTACT_METHOD_ERROR,
-                    record
-                ));
-                continue;
-            }
+            if(isMissingContactMethod(record, oldRecord, pkg)){ continue; }
 
-            // FieldPulse merge: archived when the Contact's customer loses a merge in FieldPulse
-            if(String.isNotBlank(record.Merged_Customer_Id__c) && record.Merged_Customer_Id__c != oldRecord.Merged_Customer_Id__c){
-                record.Archived__c = true;
-            }
+            archiveMergedContact(record, oldRecord);
         }
     }
     public static void onBeforeDelete(KJ_Tool_Package pkg){
         KJ_Tool_TriggerContext ctx = pkg.triggerContext;
 
-        // Note Contacts that are still the primary contact on a Project; onAfterDelete blocks them unless
-        // they lost a merge. Jobs are already blocked by their Restrict lookup.
-        for(Contact found : [
-            SELECT Id,
-                (SELECT Id FROM Projects__r LIMIT 1)
-            FROM Contact
-            WHERE Id IN :ctx.oldMap.keySet()
-        ]){
-            if(!found.Projects__r.isEmpty()){
-                contactsWithRelatedRecords.add(found.Id);
-            }
-        }
+        flagRelatedRecords(ctx.oldMap.keySet());
+        flagPrimaryContacts(ctx.oldMap.keySet());
     }
 
     public static void onAfterInsert(KJ_Tool_Package pkg){
@@ -137,20 +90,12 @@ public with sharing class KJ_Engine_Contact {
             WHERE Id IN :parentAccountIds AND Account_Primary_Contact__c = null
         ]);
 
-        // Primary contact on the Account if blank (first Contact in the batch wins)
         Map<Id, SObject> accountUpdates = new Map<Id, SObject>();
-        for(Contact record : (List<Contact>) ctx.newList){
-            if(parentAccounts.containsKey(record.AccountId) && !accountUpdates.containsKey(record.AccountId)){
-                accountUpdates.put(record.AccountId, new Account(Id = record.AccountId, Account_Primary_Contact__c = record.Id));
-            }
-        }
-
-        // Origin Record Id: the Salesforce Id when no origin system provided one (the Id only exists after insert)
         Map<Id, SObject> contactUpdates = new Map<Id, SObject>();
+
         for(Contact record : (List<Contact>) ctx.newList){
-            if(String.isBlank(record.Origin_Record_Id__c)){
-                contactUpdates.put(record.Id, new Contact(Id = record.Id, Origin_Record_Id__c = record.Id));
-            }
+            fillAccountPrimaryContact(record, parentAccounts, accountUpdates);
+            fillOriginRecordId(record, contactUpdates);
         }
 
         if(!accountUpdates.isEmpty()){
@@ -160,24 +105,166 @@ public with sharing class KJ_Engine_Contact {
             update contactUpdates.values();
         }
     }
-    public static void onAfterUpdate(KJ_Tool_Package pkg){}
+    public static void onAfterUpdate(KJ_Tool_Package pkg){
+        KJ_Tool_TriggerContext ctx = pkg.triggerContext;
+
+        // Contacts that were just archived or moved to another Account, and the Accounts they left
+        Set<Id> leavingContactIds = new Set<Id>();
+        Set<Id> leftAccountIds    = new Set<Id>();
+        for(Contact record : (List<Contact>) ctx.newList){
+            Contact oldRecord = (Contact) ctx.oldMap.get(record.Id);
+
+            if(oldRecord.AccountId != null && (record.AccountId != oldRecord.AccountId || (record.Archived__c && !oldRecord.Archived__c))){
+                leavingContactIds.add(record.Id);
+                leftAccountIds.add(oldRecord.AccountId);
+            }
+        }
+        if(leavingContactIds.isEmpty()){
+            return;
+        }
+
+        handOffPrimaryContact([
+            SELECT Id,
+                (SELECT Id FROM Contacts WHERE Archived__c = false ORDER BY CreatedDate, Id LIMIT 1)
+            FROM Account
+            WHERE Id IN :leftAccountIds AND Account_Primary_Contact__c IN :leavingContactIds
+        ]);
+    }
     public static void onAfterDelete(KJ_Tool_Package pkg){
         KJ_Tool_TriggerContext ctx = pkg.triggerContext;
 
-        // Block the delete of Contacts with related records, except merge losers (MasterRecordId set)
         for(Contact record : (List<Contact>) ctx.oldList){
-            if(contactsWithRelatedRecords.remove(record.Id) && record.MasterRecordId == null){
-                pkg.result.addException(KJ_Tool_Exception.high(
-                    KJ_Tool_Exception.Code.VALIDATION_ERROR,
-                    RELATED_RECORDS_ERROR,
-                    record
-                ));
-            }
+            blockDelete(record, pkg);
         }
+
+        if(accountsLosingPrimary.isEmpty()){
+            return;
+        }
+
+        // Still blank only: a merge has already moved the lookup to the master
+        handOffPrimaryContact([
+            SELECT Id,
+                (SELECT Id FROM Contacts WHERE Archived__c = false ORDER BY CreatedDate, Id LIMIT 1)
+            FROM Account
+            WHERE Id IN :accountsLosingPrimary AND Account_Primary_Contact__c = null
+        ]);
+        accountsLosingPrimary.clear();
     }
     public static void onAfterUndelete(KJ_Tool_Package pkg){}
 
     // Called methods
+    // 5.1 Require at least one contact method. On update, only an edit that removes the last one is blocked,
+    // so older Contacts saved without one can still be edited or archived.
+    // (compound address fields are read-only and null in before triggers, so the street component is used)
+    private static Boolean isMissingContactMethod(Contact record, Contact oldRecord, KJ_Tool_Package pkg){
+        if(record.Phone != null || record.Email != null || String.isNotBlank(record.MailingStreet)){
+            return false;
+        }
+        if(
+            oldRecord != null &&
+            record.Phone == oldRecord.Phone &&
+            record.Email == oldRecord.Email &&
+            record.MailingStreet == oldRecord.MailingStreet
+        ){
+            return false;
+        }
+
+        pkg.result.addException(KJ_Tool_Exception.high(
+            KJ_Tool_Exception.Code.VALIDATION_ERROR,
+            NO_CONTACT_METHOD_ERROR,
+            record
+        ));
+        return true;
+    }
+    // 5.2 Default the contact method preference when only one is available
+    private static void fillContactMethodPreference(Contact record){
+        if(record.Contact_Method_Preference__c == null && (record.Phone == null) != (record.Email == null)){
+            record.Contact_Method_Preference__c = record.Phone != null ? PHONE : EMAIL;
+        }
+    }
+    // 5.3 Copy the sector from the Account
+    private static void fillSector(Contact record, Account parentAccount){
+        if(record.Contact_Sector__c == null){
+            record.Contact_Sector__c = parentAccount?.Account_Sector__c;
+        }
+    }
+    // 5.4 Default the Record Origin to KJHC Salesforce V2
+    private static void fillRecordOrigin(Contact record){
+        if(String.isBlank(record.Record_Origin__c)){
+            record.Record_Origin__c = 'KJHC Salesforce V2';
+        }
+    }
+    // 5.5 Default the Origin Created Date to the insert date
+    private static void fillOriginCreatedDate(Contact record){
+        if(record.Origin_Created_Date__c == null){
+            record.Origin_Created_Date__c = System.today();
+        }
+    }
+    // 5.6 Archive a Contact whose customer lost a FieldPulse merge
+    private static void archiveMergedContact(Contact record, Contact oldRecord){
+        if(String.isNotBlank(record.Merged_Customer_Id__c) && record.Merged_Customer_Id__c != oldRecord?.Merged_Customer_Id__c){
+            record.Archived__c = true;
+        }
+    }
+    // 5.7 Fill a blank primary contact on the Account (first Contact in the batch wins)
+    private static void fillAccountPrimaryContact(Contact record, Map<Id, Account> parentAccounts, Map<Id, SObject> updates){
+        if(parentAccounts.containsKey(record.AccountId) && !updates.containsKey(record.AccountId)){
+            updates.put(record.AccountId, new Account(Id = record.AccountId, Account_Primary_Contact__c = record.Id));
+        }
+    }
+    // 5.8 Default the Origin Record Id to the Salesforce Id (the Id only exists after insert)
+    private static void fillOriginRecordId(Contact record, Map<Id, SObject> updates){
+        if(String.isBlank(record.Origin_Record_Id__c)){
+            updates.put(record.Id, new Contact(Id = record.Id, Origin_Record_Id__c = record.Id));
+        }
+    }
+    // 5.9 Flag each Contact being deleted that is the primary contact on a Project.
+    // Jobs are already blocked by their Restrict lookup.
+    private static void flagRelatedRecords(Set<Id> contactIds){
+        for(Contact found : [
+            SELECT Id,
+                (SELECT Id FROM Projects__r LIMIT 1)
+            FROM Contact
+            WHERE Id IN :contactIds
+        ]){
+            if(!found.Projects__r.isEmpty()){
+                contactsWithRelatedRecords.add(found.Id);
+            }
+        }
+    }
+    // 5.10 Block deletes of Contacts that still have related records, except merge losers (MasterRecordId set)
+    private static void blockDelete(Contact record, KJ_Tool_Package pkg){
+        if(contactsWithRelatedRecords.remove(record.Id) && record.MasterRecordId == null){
+            pkg.result.addException(KJ_Tool_Exception.high(
+                KJ_Tool_Exception.Code.VALIDATION_ERROR,
+                RELATED_RECORDS_ERROR,
+                record
+            ));
+        }
+    }
+    // 5.11 Hand the Account's primary contact to its oldest active Contact when the primary leaves.
+    // With nobody to take over, the Account is left as it is.
+    private static void flagPrimaryContacts(Set<Id> contactIds){
+        accountsLosingPrimary.addAll(new Map<Id, Account>([
+            SELECT Id
+            FROM Account
+            WHERE Account_Primary_Contact__c IN :contactIds
+        ]).keySet());
+    }
+    private static void handOffPrimaryContact(List<Account> accounts){
+        List<Account> toUpdate = new List<Account>();
+
+        for(Account found : accounts){
+            if(!found.Contacts.isEmpty()){
+                toUpdate.add(new Account(Id = found.Id, Account_Primary_Contact__c = found.Contacts[0].Id));
+            }
+        }
+
+        if(!toUpdate.isEmpty()){
+            update toUpdate;
+        }
+    }
+    // 5.12 Archive Contacts on request
     public static KJ_Tool_Package archive(KJ_Tool_Package pkg){
         List<Contact> toUpdate = new List<Contact>();
 
@@ -206,17 +293,5 @@ public with sharing class KJ_Engine_Contact {
         update toUpdate;
 
         return pkg;
-    }
-
-    // Internal/Private methods
-    // Compound address fields are read-only and null in before triggers, so the street component is used.
-    private static Boolean hasNoContactMethod(Contact record){
-        return record.Phone == null && record.Email == null && String.isBlank(record.MailingStreet);
-    }
-
-    private static Boolean contactMethodChanged(Contact record, Contact oldRecord){
-        return record.Phone != oldRecord.Phone
-            || record.Email != oldRecord.Email
-            || record.MailingStreet != oldRecord.MailingStreet;
     }
 }

@@ -1,7 +1,7 @@
 # KJ_Engine_Contact
 
-Author/Owner: Slate Thompson  
-Last verified: 2026-12-10  
+Author: Slate Thompson  
+Last verified: 2026-12-22  
 Location: `KJ_Engine/main/default/classes/contact/KJ_Engine_Contact.cls`  
 
 ---
@@ -75,7 +75,7 @@ sf project deploy start --target-org kjhc-dev-org --test-level RunLocalTests --d
 | Output | Notes |
 |---|---|
 | Contact changes | Set before save where possible. `Origin_Record_Id__c` costs one update per batch after insert. |
-| Account changes | `Account_Primary_Contact__c` on Accounts where it's blank. One update per batch after insert. |
+| Account changes | `Account_Primary_Contact__c`: filled when it's blank, and handed off when the primary contact leaves. One update per batch. |
 | Exceptions | Added to `pkg.result`. The trigger applies them to the records. |
 
 ### Exceptions
@@ -85,8 +85,8 @@ sf project deploy start --target-org kjhc-dev-org --test-level RunLocalTests --d
 |---|---|---|
 | No phone, email or mailing street on insert | HIGH · `VALIDATION_ERROR` | 5.1 |
 | An edit removes the last contact method | HIGH · `VALIDATION_ERROR` | 5.1 |
-| Delete of a Contact with related records | HIGH · `VALIDATION_ERROR` | 5.8 |
-| `archive` received a non-Contact entry, or no Contacts | HIGH · `MISSING_DATA` | 5.9 |
+| Delete of a Contact with related records | HIGH · `VALIDATION_ERROR` | 5.10 |
+| `archive` received a non-Contact entry, or no Contacts | HIGH · `MISSING_DATA` | 5.12 |
 
 ---
 
@@ -99,17 +99,20 @@ sf project deploy start --target-org kjhc-dev-org --test-level RunLocalTests --d
 | 5.1 Require a contact method | ● | ● | | | | | |
 | 5.2 Default the contact method preference | ● | | | | | | |
 | 5.3 Copy the sector from the Account | ● | | | | | | |
-| 5.4 Default the Record Origin and Origin Created Date | ● | | | | | | |
-| 5.5 Archive a FieldPulse merge loser | ● | ● | | | | | |
-| 5.6 Set the Account's primary contact | | | ● | | | | |
-| 5.7 Stamp the Origin Record Id | | | ● | | | | |
-| 5.8 Block deletes with related records | | | | | ● | ● | |
-| 5.9 Archive on request | | | | | | | ● |
+| 5.4 Default the Record Origin | ● | | | | | | |
+| 5.5 Default the Origin Created Date | ● | | | | | | |
+| 5.6 Archive a FieldPulse merge loser | ● | ● | | | | | |
+| 5.7 Set the Account's primary contact | | | ● | | | | |
+| 5.8 Stamp the Origin Record Id | | | ● | | | | |
+| 5.9 Flag Contacts with related records | | | | | ● | | |
+| 5.10 Block deletes with related records | | | | | | ● | |
+| 5.11 Hand off the primary contact | | | | ● | ● | ● | |
+| 5.12 Archive on request | | | | | | | ● |
 
 After undelete runs nothing yet.
 
 ### 5.1 Require at least one contact method
-On insert, a Contact with no `Phone`, `Email` or `MailingStreet` is blocked. On update, it's blocked only when one of those three changed and none is left. Edits that don't touch them go through, so an older Contact saved without one can still be edited or archived. Uses the street component, because compound address fields are null in before triggers. A blocked insert skips 5.2–5.5.
+On insert, a Contact with no `Phone`, `Email` or `MailingStreet` is blocked. On update, it's blocked only when one of those three changed and none is left. Edits that don't touch them go through, so an older Contact saved without one can still be edited or archived. Uses the street component, because compound address fields are null in before triggers. A blocked insert skips 5.2–5.6.
 
 ### 5.2 Default the contact method preference
 On insert, when `Contact_Method_Preference__c` is blank and exactly one of `Phone` and `Email` is set, it's set to that one. With both or neither, it's left for the user.
@@ -117,26 +120,35 @@ On insert, when `Contact_Method_Preference__c` is blank and exactly one of `Phon
 ### 5.3 Copy the sector from the Account
 On insert, a blank `Contact_Sector__c` takes the parent Account's `Account_Sector__c`.
 
-### 5.4 Default the Record Origin and Origin Created Date
-On insert, a blank `Record_Origin__c` becomes `KJHC Salesforce V2` and a blank `Origin_Created_Date__c` becomes today. Records from an origin system arrive with their own values.
+### 5.4 Default the Record Origin
+On insert, a blank `Record_Origin__c` becomes `KJHC Salesforce V2`. Records from an origin system arrive with their own value.
 
-### 5.5 Archive a Contact whose customer lost a FieldPulse merge
+### 5.5 Default the Origin Created Date
+On insert, a blank `Origin_Created_Date__c` becomes today.
+
+### 5.6 Archive a Contact whose customer lost a FieldPulse merge
 Sets `Archived__c` to true when `Merged_Customer_Id__c` is set on insert, or changes to a value on update. The Contact is kept, with its related records.
 
-### 5.6 Set the Account's primary contact
+### 5.7 Set the Account's primary contact
 After insert, an Account with a blank `Account_Primary_Contact__c` gets the first Contact in the batch.
 
-### 5.7 Stamp Origin Record Id with the Contact's own Salesforce Id
+### 5.8 Stamp Origin Record Id with the Contact's own Salesforce Id
 After insert, a blank `Origin_Record_Id__c` gets the record's Salesforce Id.
 
-### 5.8 Block deletes of Contacts that still have related records
-Two steps, because Salesforce only sets `MasterRecordId` in after delete:
-1. Before delete: note each Contact that is the primary contact on a Project.
-2. After delete: report the noted Contacts on `pkg.result` (HIGH `VALIDATION_ERROR`, "Archive it instead of deleting it."), unless `MasterRecordId` is set. That's a Salesforce merge, and the Projects have already moved to the master.
+### 5.9 Flag Contacts that still have related records
+Before delete, notes each Contact that is the primary contact on a Project. It blocks nothing. 5.10 uses the list.
 
 Jobs don't need checking. Their lookup is Restrict, so Salesforce blocks the delete on its own.
 
-### 5.9 Archive Contacts on request
+### 5.10 Block deletes of Contacts that still have related records
+After delete, reports the Contacts flagged by 5.9 on `pkg.result` (HIGH `VALIDATION_ERROR`, "Archive it instead of deleting it."), unless `MasterRecordId` is set. That's a Salesforce merge, and the Projects have already moved to the master. The block waits for after delete because Salesforce only sets `MasterRecordId` there.
+
+### 5.11 Hand off the Account's primary contact when it leaves
+Methods: `flagPrimaryContacts` (before delete), `handOffPrimaryContact` (after update and after delete)
+
+When an Account's primary contact is archived, deleted or moved to another Account, the Account's oldest active Contact takes over. With nobody to take over, the Account isn't touched: an archived or moved Contact stays as the primary, and a deleted one leaves it blank. In a Salesforce merge the lookup has already moved to the master, so nothing changes.
+
+### 5.12 Archive Contacts on request
 `archive(pkg)`, called through `KJ_Dispatch_Contact.archive(pkg)`. Sets `Archived__c` to true on every Contact entry and updates them in one DML. Only `Archived__c` is written, because `toRecord()` also writes the model's default flags and could clear a real opt-out. A non-Contact entry gets a HIGH `MISSING_DATA` and is skipped. With no Contact entries, it adds a HIGH `MISSING_DATA` and does nothing. Anything thrown becomes a FATAL `OPERATION_ERROR` in the controller.
 
 ---
@@ -153,22 +165,22 @@ sf apex run test --class-names KJ_Dispatch_Contact_Test --result-format human --
 |---|---|
 | Routing | `receive_InvalidPackages_FailPath`, `receive_EmptyTriggerContext_HappyPath` |
 | 5.1 | `insert_ContactMethodValidation_MixedPath`, `update_ContactMethodValidation_MixedPath` |
-| 5.2–5.4, 5.6, 5.7 | `insert_FillsBlanks_HappyPath`, `insert_KeepsProvidedValues_HappyPath` |
-| 5.5 | `merge_FieldPulseMergeArchivesLoser_HappyPath` |
-| 5.8 | `delete_RelatedRecordGuard_MixedPath`, `merge_LoserWithRelatedRecords_HappyPath` |
-| 5.9 | `archive_HappyAndFailPaths` |
+| 5.2–5.5, 5.7, 5.8 | `insert_FillsBlanks_HappyPath`, `insert_KeepsProvidedValues_HappyPath` |
+| 5.6 | `merge_FieldPulseMergeArchivesLoser_HappyPath` |
+| 5.9, 5.10 | `delete_RelatedRecordGuard_MixedPath`, `merge_LoserWithRelatedRecords_HappyPath` |
+| 5.11 | `primaryContact_HandedOffWhenItLeaves_HappyPath` |
+| 5.12 | `archive_HappyAndFailPaths` |
 | All, at volume | `contactTrigger_BulkBatch_HappyPath` (200 records through insert, update, delete and undelete) |
 
 ---
 
 ## 7. Status and gaps
 
-**Status.** Deployed to dev on 2026-12-10 and to prod on 2026-12-11, 93 of 93 local tests passing in both.
+**Status.** Deployed to dev on 2026-12-22, 113 of 113 local tests passing. Validated against prod the same day with the same result, but not deployed there yet.
 
 **Gaps.**
-- The FieldPulse → Salesforce Contact mapping isn't built, so 5.5 hasn't run on real sync data.
-- 5.8 queries Project. The `FieldPulse-Sync` user has no Project access. The sync doesn't delete Contacts today; if it ever does, that user needs Project read access first.
-- Deleting a Contact that is an Account's primary contact isn't blocked (SetNull lookup). `TODO(slate): Should it be?`
+- The FieldPulse → Salesforce Contact mapping isn't built, so 5.6 hasn't run on real sync data.
+- 5.9 queries Project. The `FieldPulse-Sync` user has no Project access. The sync doesn't delete Contacts today; if it ever does, that user needs Project read access first.
 - 5.4 writes `KJHC Salesforce V2`, which `KJ_Model_Picklist.mapToRecordOrigin` maps to `UNKNOWN`.
-- 5.2–5.4 run on insert only.
+- 5.2–5.5 run on insert only.
 - After undelete does nothing.

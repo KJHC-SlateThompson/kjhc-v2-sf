@@ -12,6 +12,7 @@
 *       Insert                      blanks filled, provided values kept, contact method validation
 *       Update                      contact method validation
 *       Delete                      related record guard, Salesforce merge losers
+*       Primary Contact             handed off when the primary is archived, moved or deleted
 *       FieldPulse Merge            Merged_Customer_Id__c: archive losers
 *       Archive                     archive() entry point
 *       Bulk                        200-record trigger batch
@@ -44,6 +45,10 @@ public with sharing class KJ_Dispatch_Contact_Test {
             FROM Contact
             WHERE Id IN :records
         ]);
+    }
+
+    private static Id primaryContactId(Id accountId){
+        return [SELECT Account_Primary_Contact__c FROM Account WHERE Id = :accountId].Account_Primary_Contact__c;
     }
 
     // Project with the given primary contact
@@ -240,6 +245,42 @@ public with sharing class KJ_Dispatch_Contact_Test {
         Assert.isTrue(result.isSuccess(), 'A merge loser with related records should be deletable: ' + result.getErrors());
         Assert.areEqual(master.Id, [SELECT Primary_Contact__c FROM Project__c WHERE Id = :project.Id].Primary_Contact__c, 'The loser\'s Project should move to the master');
         Assert.areEqual(0, [SELECT COUNT() FROM Contact WHERE Id = :loser.Id], 'The loser should be deleted');
+    }
+
+
+    //*-- Primary Contact -------------------------------------------------------------------------
+    // The Account's primary contact goes to the oldest active Contact left when the primary is archived,
+    // moved to another Account, or deleted. The last one standing stays primary even when archived.
+    @isTest
+    static void primaryContact_HandedOffWhenItLeaves_HappyPath(){
+        Account parent = KJ_Tool_TestDataFactory.createTestAccount();
+        Account other  = KJ_Tool_TestDataFactory.createTestAccount();
+        insert new List<Account>{ parent, other };
+        Contact first  = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        Contact second = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        Contact third  = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        Contact fourth = contactWith(parent.Id, KJ_Tool_TestDataFactory.DEFAULT_PHONE, null, null);
+        insert new List<Contact>{ first, second, third, fourth };
+
+        Test.startTest();
+        update new Contact(Id = third.Id, Archived__c = true);
+        Id afterOtherArchived = primaryContactId(parent.Id);
+        update new Contact(Id = first.Id, Archived__c = true);
+        Id afterArchive = primaryContactId(parent.Id);
+        update new Contact(Id = second.Id, AccountId = other.Id);
+        Id afterMove = primaryContactId(parent.Id);
+        update new Contact(Id = fourth.Id, Archived__c = true);
+        Id afterLastArchived = primaryContactId(parent.Id);
+        update new Contact(Id = third.Id, Archived__c = false);
+        delete new Contact(Id = fourth.Id);
+        Id afterDelete = primaryContactId(parent.Id);
+        Test.stopTest();
+
+        Assert.areEqual(first.Id,  afterOtherArchived, 'Archiving a Contact that isn\'t primary should change nothing');
+        Assert.areEqual(second.Id, afterArchive,       'Archiving the primary should hand off to the oldest active Contact');
+        Assert.areEqual(fourth.Id, afterMove,          'Moving the primary should hand off, skipping archived Contacts');
+        Assert.areEqual(fourth.Id, afterLastArchived,  'With no active Contact left, the archived one should stay primary');
+        Assert.areEqual(third.Id,  afterDelete,        'Deleting the primary should hand off to the active Contact left');
     }
 
 
