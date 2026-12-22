@@ -63,6 +63,41 @@ public with sharing class KJ_Model_Picklist_Test {
             }
             Assert.areEqual(value, KJ_Model_Picklist.mapToContactMethod(KJ_Model_Picklist.mapToString(value)), 'ContactMethod.' + value + ' should round trip');
         }
+        for(KJ_Model_Picklist.ProjectStatus value : KJ_Model_Picklist.ProjectStatus.values()){
+            if(value == KJ_Model_Picklist.ProjectStatus.UNKNOWN){
+                Assert.isNull(KJ_Model_Picklist.mapToString(value), 'ProjectStatus.UNKNOWN should map to no string');
+                continue;
+            }
+            Assert.areEqual(value, KJ_Model_Picklist.mapToProjectStatus(KJ_Model_Picklist.mapToString(value)), 'ProjectStatus.' + value + ' should round trip');
+        }
+        for(KJ_Model_Picklist.JobStatus value : KJ_Model_Picklist.JobStatus.values()){
+            if(value == KJ_Model_Picklist.JobStatus.UNKNOWN){
+                Assert.isNull(KJ_Model_Picklist.mapToString(value), 'JobStatus.UNKNOWN should map to no string');
+                continue;
+            }
+            Assert.areEqual(value, KJ_Model_Picklist.mapToJobStatus(KJ_Model_Picklist.mapToString(value)), 'JobStatus.' + value + ' should round trip');
+        }
+        for(KJ_Model_Picklist.ServiceType value : KJ_Model_Picklist.ServiceType.values()){
+            if(value == KJ_Model_Picklist.ServiceType.UNKNOWN){
+                Assert.isNull(KJ_Model_Picklist.mapToString(value), 'ServiceType.UNKNOWN should map to no string');
+                continue;
+            }
+            Assert.areEqual(value, KJ_Model_Picklist.mapToServiceType(KJ_Model_Picklist.mapToString(value)), 'ServiceType.' + value + ' should round trip');
+        }
+        for(KJ_Model_Picklist.MembershipTier value : KJ_Model_Picklist.MembershipTier.values()){
+            if(value == KJ_Model_Picklist.MembershipTier.UNKNOWN){
+                Assert.isNull(KJ_Model_Picklist.mapToString(value), 'MembershipTier.UNKNOWN should map to no string');
+                continue;
+            }
+            Assert.areEqual(value, KJ_Model_Picklist.mapToMembershipTier(KJ_Model_Picklist.mapToString(value)), 'MembershipTier.' + value + ' should round trip');
+        }
+        for(KJ_Model_Picklist.UnitType value : KJ_Model_Picklist.UnitType.values()){
+            if(value == KJ_Model_Picklist.UnitType.UNKNOWN){
+                Assert.isNull(KJ_Model_Picklist.mapToString(value), 'UnitType.UNKNOWN should map to no string');
+                continue;
+            }
+            Assert.areEqual(value, KJ_Model_Picklist.mapToUnitType(KJ_Model_Picklist.mapToString(value)), 'UnitType.' + value + ' should round trip');
+        }
     }
 
     // Matching ignores case; null, blank and unrecognized input all land on UNKNOWN.
@@ -86,6 +121,22 @@ public with sharing class KJ_Model_Picklist_Test {
         Assert.areEqual(KJ_Model_Picklist.RecordOrigin.UNKNOWN,  KJ_Model_Picklist.mapToRecordOrigin('KJHC Salesforce V2'), 'An unrecognized record origin should be UNKNOWN');
         Assert.areEqual(KJ_Model_Picklist.AccountStatus.UNKNOWN, KJ_Model_Picklist.mapToAccountStatus('Prospect'),        'An unrecognized account status should be UNKNOWN');
         Assert.areEqual(KJ_Model_Picklist.ContactMethod.UNKNOWN, KJ_Model_Picklist.mapToContactMethod('Text'),            'An unrecognized contact method should be UNKNOWN');
+
+        Assert.areEqual(KJ_Model_Picklist.ProjectStatus.PLANNING, KJ_Model_Picklist.mapToProjectStatus('planning'), 'Project Status matching should ignore case');
+        Assert.areEqual(KJ_Model_Picklist.ProjectStatus.UNKNOWN, KJ_Model_Picklist.mapToProjectStatus(null), 'A null project status should be UNKNOWN');
+        Assert.areEqual(KJ_Model_Picklist.ProjectStatus.UNKNOWN, KJ_Model_Picklist.mapToProjectStatus('Not A Value'), 'An unrecognized project status should be UNKNOWN');
+        Assert.areEqual(KJ_Model_Picklist.JobStatus.SCHEDULED, KJ_Model_Picklist.mapToJobStatus('scheduled'), 'Job Status matching should ignore case');
+        Assert.areEqual(KJ_Model_Picklist.JobStatus.UNKNOWN, KJ_Model_Picklist.mapToJobStatus(null), 'A null job status should be UNKNOWN');
+        Assert.areEqual(KJ_Model_Picklist.JobStatus.UNKNOWN, KJ_Model_Picklist.mapToJobStatus('Not A Value'), 'An unrecognized job status should be UNKNOWN');
+        Assert.areEqual(KJ_Model_Picklist.ServiceType.QUOTE, KJ_Model_Picklist.mapToServiceType('quote'), 'Service Type matching should ignore case');
+        Assert.areEqual(KJ_Model_Picklist.ServiceType.UNKNOWN, KJ_Model_Picklist.mapToServiceType(null), 'A null service type should be UNKNOWN');
+        Assert.areEqual(KJ_Model_Picklist.ServiceType.UNKNOWN, KJ_Model_Picklist.mapToServiceType('Not A Value'), 'An unrecognized service type should be UNKNOWN');
+        Assert.areEqual(KJ_Model_Picklist.MembershipTier.ASCENT, KJ_Model_Picklist.mapToMembershipTier('ascent'), 'Membership Tier matching should ignore case');
+        Assert.areEqual(KJ_Model_Picklist.MembershipTier.UNKNOWN, KJ_Model_Picklist.mapToMembershipTier(null), 'A null membership tier should be UNKNOWN');
+        Assert.areEqual(KJ_Model_Picklist.MembershipTier.UNKNOWN, KJ_Model_Picklist.mapToMembershipTier('Not A Value'), 'An unrecognized membership tier should be UNKNOWN');
+        Assert.areEqual(KJ_Model_Picklist.UnitType.PACKAGE_UNIT, KJ_Model_Picklist.mapToUnitType('package unit'), 'Unit Type matching should ignore case');
+        Assert.areEqual(KJ_Model_Picklist.UnitType.UNKNOWN, KJ_Model_Picklist.mapToUnitType(null), 'A null unit type should be UNKNOWN');
+        Assert.areEqual(KJ_Model_Picklist.UnitType.UNKNOWN, KJ_Model_Picklist.mapToUnitType('Not A Value'), 'An unrecognized unit type should be UNKNOWN');
     }
 
 
@@ -114,6 +165,32 @@ public with sharing class KJ_Model_Picklist_Test {
         for(KJ_Model_Picklist.ContactMethod value : KJ_Model_Picklist.ContactMethod.values()){
             String label = KJ_Model_Picklist.mapToString(value);
             if(label != null){ Assert.isTrue(methods.contains(label), 'ContactMethod.' + value + ' writes "' + label + '", which is not an active Contact Method picklist value'); }
+        }
+
+        Set<String> projectStatuses = activeValues(Project__c.Project_Status__c);
+        for(KJ_Model_Picklist.ProjectStatus value : KJ_Model_Picklist.ProjectStatus.values()){
+            String label = KJ_Model_Picklist.mapToString(value);
+            if(label != null){ Assert.isTrue(projectStatuses.contains(label), 'ProjectStatus.' + value + ' writes "' + label + '", which is not an active Project Status picklist value'); }
+        }
+        Set<String> jobStatuses = activeValues(Job__c.Job_Status__c);
+        for(KJ_Model_Picklist.JobStatus value : KJ_Model_Picklist.JobStatus.values()){
+            String label = KJ_Model_Picklist.mapToString(value);
+            if(label != null){ Assert.isTrue(jobStatuses.contains(label), 'JobStatus.' + value + ' writes "' + label + '", which is not an active Job Status picklist value'); }
+        }
+        Set<String> serviceTypes = activeValues(Job__c.Service_Type__c);
+        for(KJ_Model_Picklist.ServiceType value : KJ_Model_Picklist.ServiceType.values()){
+            String label = KJ_Model_Picklist.mapToString(value);
+            if(label != null){ Assert.isTrue(serviceTypes.contains(label), 'ServiceType.' + value + ' writes "' + label + '", which is not an active Service Type picklist value'); }
+        }
+        Set<String> tiers = activeValues(Membership__c.Membership_Tier__c);
+        for(KJ_Model_Picklist.MembershipTier value : KJ_Model_Picklist.MembershipTier.values()){
+            String label = KJ_Model_Picklist.mapToString(value);
+            if(label != null){ Assert.isTrue(tiers.contains(label), 'MembershipTier.' + value + ' writes "' + label + '", which is not an active Membership Tier picklist value'); }
+        }
+        Set<String> unitTypes = activeValues(HVAC_Unit__c.Unit_Type__c);
+        for(KJ_Model_Picklist.UnitType value : KJ_Model_Picklist.UnitType.values()){
+            String label = KJ_Model_Picklist.mapToString(value);
+            if(label != null){ Assert.isTrue(unitTypes.contains(label), 'UnitType.' + value + ' writes "' + label + '", which is not an active Unit Type picklist value'); }
         }
     }
 }
